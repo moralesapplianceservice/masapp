@@ -710,7 +710,9 @@ async function logoData() {
     return LOGO_DATA;
   } catch (e) { console.info('logo', e); return null; }
 }
-const locs = () => Object.entries(cfg().locations || DEFAULT_CFG.locations).map(([id, v]) => ({ id, ...v })).filter(l => l.active !== false).sort((a, b) => (a.kind === 'store' ? 0 : 1) - (b.kind === 'store' ? 0 : 1) || num(a.order) - num(b.order) || String(a.name).localeCompare(String(b.name)));
+const LOC_RANK = { store: 0, show: 1, van: 2 };   // almacén, showroom, guaguas
+const locs = () => Object.entries(cfg().locations || DEFAULT_CFG.locations).map(([id, v]) => ({ id, ...v })).filter(l => l.active !== false).sort((a, b) => (LOC_RANK[a.kind] ?? 3) - (LOC_RANK[b.kind] ?? 3) || num(a.order) - num(b.order) || String(a.name).localeCompare(String(b.name)));
+const showLoc = () => locs().find(l => l.kind === 'show') || null;
 const vans = () => locs().filter(l => l.kind === 'van');
 const techs = () => Object.entries(cfg().techs || {}).map(([id, v]) => ({ id, ...v })).filter(t => t.active !== false).sort((a, b) => num(a.order) - num(b.order) || String(a.name).localeCompare(String(b.name)));
 const techById = id => (cfg().techs || {})[id] || null;
@@ -1017,9 +1019,14 @@ const locKey = v => { const t = String(v ?? '').trim().toUpperCase(); return /^\
 const rackOf = it => locKey(it.rack), shelfOf = it => locKey(it.shelf);
 const natCmp = (a, b) => String(a).localeCompare(String(b), 'es', { numeric: true, sensitivity: 'base' });
 const locOrd = k => k === '' ? '￿' : k;   // lo que no tiene rack o tablilla va al final
-const byPlace = (a, b) => natCmp(locOrd(rackOf(a)), locOrd(rackOf(b))) || natCmp(locOrd(shelfOf(a)), locOrd(shelfOf(b))) || natCmp(a.sku || a.name, b.sku || b.name);
+const binOf = it => String(it.bin || '').trim().toUpperCase();   // ubicación de texto del Excel ("Pared 1", "Góndola 2", "Counter")
+const byPlace = (a, b) => natCmp(locOrd(rackOf(a)), locOrd(rackOf(b))) || (rackOf(a) ? 0 : natCmp(locOrd(binOf(a)), locOrd(binOf(b)))) || natCmp(locOrd(shelfOf(a)), locOrd(shelfOf(b))) || natCmp(a.sku || a.name, b.sku || b.name);
 const fmtDone = iso => { if (!iso) return ''; const d = new Date(iso); return `${d.getDate()} ${MES[d.getMonth()].slice(0, 3)}`; };
-const placeLabel = (r, sh) => [r === '~' || r === '' ? 'Sin rack' : 'Rack ' + r, sh ? (sh === '~' ? 'sin tablilla' : 'Tablilla ' + sh) : ''].filter(Boolean).join(' · ');
+// Racks especiales: con nombre (no número) y fuera de la secuencia; se crean en Ajustes o desde el conteo.
+const specialRacks = () => (cfg().specialRacks || []).map(n => String(n).trim()).filter(Boolean);
+const isNumRack = k => /^\d+$/.test(k);
+const rackName = k => { if (!k) return 'Sin rack'; if (/\d/.test(k) || k.length <= 3) return 'Rack ' + k; return specialRacks().find(n => locKey(n) === k) || k; };   // 39, C-1, A: "Rack …"; con nombre: el nombre
+const placeLabel = (r, sh) => [r === '~' || r === '' ? 'Sin rack' : rackName(r), sh ? (sh === '~' ? 'sin tablilla' : 'Tablilla ' + sh) : ''].filter(Boolean).join(' · ');
 // ¿El artículo está en el rack/tablilla escogidos?
 const inPlace = (it, r, sh) => (!r || rackOf(it) === (r === '~' ? '' : r)) && (!r || !sh || shelfOf(it) === (sh === '~' ? '' : sh));
 let countUnsub = null;
@@ -1367,7 +1374,7 @@ function sqChips(it, focusLoc) {
     const q = qtyAt(it, l.id);
     const low = l.kind === 'store' ? (num(it.min) > 0 && q <= num(it.min)) : (num(it.vanMin) > 0 && q < num(it.vanMin));
     const cls = q < 0 ? 'neg' : low ? 'low' : q === 0 ? 'zero' : '';
-    if (l.kind === 'van' && q === 0 && !num(it.vanMin) && focusLoc !== l.id) return '';
+    if ((l.kind === 'van' && !num(it.vanMin) || l.kind === 'show') && q === 0 && focusLoc !== l.id) return '';
     return `<span class="sq ${cls}">${esc(l.name)} <b>${fq(q)}</b></span>`;
   }).join('');
 }
@@ -1436,13 +1443,15 @@ function countEntries() {
 function invConteo() {
   const u = S.ui; const L = locs();
   if (!u.countLoc || !L.some(l => l.id === u.countLoc)) u.countLoc = L[0]?.id || '';
-  const loc = u.countLoc;
+  const loc = u.countLoc; const isShow = L.find(l => l.id === loc)?.kind === 'show';
   const entries = countEntries(); const done = S.count?.done || {};
-  const allStocked = itemsArr().filter(it => isStocked(it) && it.active !== false);
-  // Racks y tablillas que existen, en orden natural (1, 2, … 10, 11), con cuántos artículos tiene cada uno
+  // En el showroom no hay racks: se cuentan los enseres (productos) y lo que tenga existencia allí.
+  const allStocked = itemsArr().filter(it => isStocked(it) && it.active !== false && (!isShow || it.type === 'producto' || qtyAt(it, loc) !== 0 || entries[it.id] != null));
+  // Racks y tablillas que existen, en orden natural (1, 2, … 10, 11), con cuántos artículos tiene cada uno; los especiales van aparte
   const rackN = new Map(); for (const it of allStocked) { const k = rackOf(it); rackN.set(k, (rackN.get(k) || 0) + 1); }
+  for (const n of specialRacks()) { const k = locKey(n); if (k && !rackN.has(k)) rackN.set(k, 0); }
   const racks = [...rackN.keys()].filter(Boolean).sort(natCmp); if (rackN.has('')) racks.push('~');
-  if (u.countRack && !racks.includes(u.countRack)) { u.countRack = ''; u.countShelf = ''; }
+  if (isShow || (u.countRack && !racks.includes(u.countRack))) { u.countRack = ''; u.countShelf = ''; }
   const rk = u.countRack;
   const shelfN = new Map(); if (rk) for (const it of allStocked) if (inPlace(it, rk)) { const k = shelfOf(it); shelfN.set(k, (shelfN.get(k) || 0) + 1); }
   const shelves = [...shelfN.keys()].filter(Boolean).sort(natCmp); if (shelfN.has('')) shelves.push('~');
@@ -1450,10 +1459,12 @@ function invConteo() {
   const sh = rk ? u.countShelf : '';
   const q = (u.countQ || '').trim();
   let arr = searchItems(q, { cat: u.countCat }).filter(isStocked);
+  if (isShow && !q) arr = arr.filter(it => it.type === 'producto' || qtyAt(it, loc) !== 0 || entries[it.id] != null);
   if (rk) arr = arr.filter(it => inPlace(it, rk, sh));
   if (u.countInStock) arr = arr.filter(it => qtyAt(it, loc) !== 0 || entries[it.id] != null);
   if (u.countOnlyDiff) arr = arr.filter(it => entries[it.id] != null && r2(entries[it.id] - qtyAt(it, loc)) !== 0);
-  const byLoc = !q; if (byLoc) arr.sort(byPlace);   // sin búsqueda, en el orden en que se camina el almacén
+  const byLoc = !q && !isShow; if (byLoc) arr.sort(byPlace);   // sin búsqueda, en el orden en que se camina el almacén
+  if (isShow && !q) arr.sort((a, b) => (qtyAt(b, loc) > 0) - (qtyAt(a, loc) > 0) || natCmp(a.name, b.name));   // lo que está en exhibición primero
   const counted = Object.keys(entries).filter(id => S.items.get(id)).length;
   const diffs = Object.entries(entries).map(([id, v]) => { const it = S.items.get(id); return it ? { it, d: r2(v - qtyAt(it, loc)) } : null; }).filter(x => x && x.d !== 0);
   const valDiff = sum(diffs, x => x.d * num(x.it.cost));
@@ -1467,11 +1478,12 @@ function invConteo() {
   const shown = arr.slice(0, 300);
   let lastG = null;
   const rows = shown.map(it => { const sys = qtyAt(it, loc); const v = u.cntLocal[it.id] !== undefined ? u.cntLocal[it.id] : (entries[it.id] != null ? String(entries[it.id]) : ''); const d = v === '' ? null : r2(num(v) - sys);
-      const g = byLoc ? placeLabel(rackOf(it), rackOf(it) ? (shelfOf(it) || '~') : '') : null;
+      const g = byLoc ? (rackOf(it) ? placeLabel(rackOf(it), shelfOf(it) || '~') : 'Sin rack' + (binOf(it) ? ' · ' + String(it.bin).trim() : '')) : null;
       const head = g && g !== lastG ? `<tr class="cnt-grp"><td colspan="4">${esc(g)}</td></tr>` : ''; lastG = g;
       return `${head}<tr><td class="nm"><b>${esc(it.name)}</b><div class="small muted">${it.sku ? `<span class="mono">${esc(it.sku)}</span> · ` : ''}${esc(locTxt(it) || it.cat || '')}</div></td><td class="n">${fq(sys)}</td>
       <td class="n"><input class="inp" id="cnt-${esc(it.id)}" inputmode="decimal" value="${esc(v)}" data-in="cnt" data-id="${esc(it.id)}" aria-label="Cantidad contada de ${esc(it.name)}"></td>
       <td class="n" id="cd-${esc(it.id)}">${d == null ? '<span class="muted">—</span>' : `<span class="${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${fq(d)}</span>`}</td></tr>`; }).join('');
+  const numR = racks.filter(r => isNumRack(r)), spR = racks.filter(r => r !== '~' && !isNumRack(r));
   const optR = r => { const n = rackN.get(r === '~' ? '' : r) || 0; const d0 = done[r]; return `<option value="${esc(r)}" ${rk === r ? 'selected' : ''}>${esc(placeLabel(r))} · ${n}${d0 ? ' · ✓ ' + esc(fmtDone(d0.at)) : ''}</option>`; };
   const optS = x => { const n = shelfN.get(x === '~' ? '' : x) || 0; const d0 = doneOf(rk, x); return `<option value="${esc(x)}" ${sh === x ? 'selected' : ''}>${esc(x === '~' ? 'Sin tablilla' : 'Tablilla ' + x)} · ${n}${d0 ? ' · ✓ ' + esc(fmtDone(d0.at)) : ''}</option>`; };
   return `
@@ -1481,16 +1493,17 @@ function invConteo() {
     <p class="small muted">Escribe lo que cuentas en cada artículo; se guarda solo y varias personas pueden contar a la vez. Los artículos en blanco no se tocan. Puedes contar por rack y tablilla y aplicar cada rack al terminarlo, o aplicar todo al final; aplícalo antes de vender o mover esa mercancía.</p>
     <div class="row-wrap"><button class="btn ${rk ? '' : 'primary'}" type="button" data-act="countApply" ${diffs.length ? '' : 'disabled'}>${rk ? 'Aplicar todo el conteo' : 'Aplicar conteo'} (${diffs.length})</button><button class="btn danger" type="button" data-act="countDiscard" ${counted ? '' : 'disabled'}>Borrar conteo</button></div>
   </section>
-  <section class="card cnt-place">
+  ${isShow && showCands(loc).length && isOffice() ? `<div class="banner"><b>${showCands(loc).length} enseres</b> tienen "Show room" como ubicación en el inventario que se cargó, pero sus unidades están en el almacén. <button class="btn sm primary" type="button" data-act="showFill">Pasar 1 de cada uno a ${esc(locName(loc))}</button></div>` : ''}
+  ${isShow ? `<section class="card cnt-place"><p class="small muted">En <b>${esc(locName(loc))}</b> no hay racks: la lista trae los enseres (productos), primero los que están en exhibición. Para poner o sacar un enser de aquí, usa <b>Transferir</b> desde su ficha. <button class="btn sm" type="button" data-act="countSheet">${IC.print} Hoja para contar</button></p></section>` : `<section class="card cnt-place">
     <div class="toolbar">
-      <label class="field"><span>Rack</span><select class="inp" id="c-rack" data-ch="ui" data-k="countRack"><option value="">Todos los racks</option>${racks.map(optR).join('')}</select></label>
+      <label class="field"><span>Rack</span><select class="inp" id="c-rack" data-ch="countRackSel"><option value="">Todos los racks</option><optgroup label="Racks">${numR.map(optR).join('')}</optgroup>${spR.length ? `<optgroup label="Racks especiales">${spR.map(optR).join('')}</optgroup>` : ''}${racks.includes('~') ? optR('~') : ''}${isOffice() ? '<option value="__new">+ Crear rack especial…</option>' : ''}</select></label>
       ${rk ? `<label class="field"><span>Tablilla</span><select class="inp" id="c-shelf" data-ch="ui" data-k="countShelf"><option value="">Todas las tablillas</option>${shelves.map(optS).join('')}</select></label>` : ''}
       <div class="row-wrap cnt-nav">${rk ? `<button class="btn sm" type="button" data-act="countRackStep" data-d="-1" ${ri <= 0 ? 'disabled' : ''}>← Rack anterior</button><button class="btn sm" type="button" data-act="countRackStep" data-d="1" ${ri >= racks.length - 1 ? 'disabled' : ''}>Rack siguiente →</button>` : ''}<button class="btn sm" type="button" data-act="countSheet">${IC.print} Hoja para contar</button></div>
     </div>
     ${rk ? `<p class="cnt-prog"><b>${esc(placeLabel(rk, sh))}</b>: contados <b>${scCounted} de ${scope.length}</b>${scDiffs ? ` · <span class="neg">${scDiffs} con diferencia</span>` : ''}${dn ? ` · <span class="pos">✓ aplicado el ${esc(fmtDone(dn.at))}</span>` : ''}</p>
     <div class="row-wrap"><button class="btn primary" type="button" data-act="countApply" data-scope="1" ${scCounted ? '' : 'disabled'}>Aplicar ${esc(placeLabel(rk, sh))} (${scCounted})</button>${rk !== '~' ? `<button class="btn" type="button" data-act="countAddHere">${IC.plus} Añadir a este rack</button>` : ''}</div>`
     : `<p class="small muted">Escoge un rack para contar en el orden en que está en el almacén. La lista ya va por rack y tablilla.</p>`}
-  </section>
+  </section>`}
   <section class="toolbar">
     <label class="search grow">${IC.search}<input class="inp" id="c-q" type="search" placeholder="Buscar artículo" value="${esc(u.countQ)}" data-in="ui" data-k="countQ" autocomplete="off"></label>
     <select class="inp" id="c-cat" style="width:auto" data-ch="ui" data-k="countCat" aria-label="Categoría"><option value="">Todas las categorías</option>${allCats().map(c => `<option ${u.countCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -1546,7 +1559,7 @@ function deviceCard() {
 function vAjustes() {
   const b = biz(); const office = isOffice();
   const T = Object.entries(cfg().techs || {}).map(([id, v]) => ({ id, ...v })).sort((a, b2) => (a.active === false) - (b2.active === false) || String(a.name).localeCompare(String(b2.name)));
-  const L = Object.entries(cfg().locations || DEFAULT_CFG.locations).map(([id, v]) => ({ id, ...v })).sort((a, b2) => (a.kind === 'store' ? 0 : 1) - (b2.kind === 'store' ? 0 : 1) || String(a.name).localeCompare(String(b2.name)));
+  const L = Object.entries(cfg().locations || DEFAULT_CFG.locations).map(([id, v]) => ({ id, ...v })).sort((a, b2) => (LOC_RANK[a.kind] ?? 3) - (LOC_RANK[b2.kind] ?? 3) || String(a.name).localeCompare(String(b2.name)));
   return `
   <section><h1>Ajustes</h1></section>
   ${deviceCard()}
@@ -1579,8 +1592,14 @@ function vAjustes() {
     <div class="list">${T.map(t => `<button class="irow" type="button" data-act="editTech" data-id="${esc(t.id)}"><div><div class="i-name"><span class="dot" style="--c:${esc(t.color || 'var(--accent)')}"></span> ${esc(t.name)}${t.active === false ? ' <span class="pill">Inactivo</span>' : ''}</div><div class="i-meta">${esc(t.van ? locName(t.van) : 'Sin guagua')}${t.phone ? ' · ' + esc(fmtPhone(t.phone)) : ''}${t.userId ? ' · cuenta vinculada' : ''}</div></div><span class="muted">Editar</span></button>`).join('') || emptyMsg('Todavía no hay técnicos.')}</div>
   </section>
   <section class="card">
-    <div class="sec-head"><h3>Almacén y guaguas</h3><button class="btn sm" type="button" data-act="editLoc" data-id="">${IC.plus} Guagua</button></div>
-    <div class="list">${L.map(l => `<button class="irow" type="button" data-act="editLoc" data-id="${esc(l.id)}"><div><div class="i-name">${esc(l.name)}${l.active === false ? ' <span class="pill">Inactiva</span>' : ''}</div><div class="i-meta">${l.kind === 'store' ? 'Almacén principal' : 'Guagua'}${l.plate ? ' · Tablilla ' + esc(l.plate) : ''} · ${money(stockValue(l.id))} en inventario</div></div><span class="muted">Editar</span></button>`).join('')}</div>
+    <div class="sec-head"><h3>Almacén, showroom y guaguas</h3><div class="row-wrap">${L.some(l => l.kind === 'show') ? '' : `<button class="btn sm" type="button" data-act="editLoc" data-id="" data-kind="show">${IC.plus} Showroom</button>`}<button class="btn sm" type="button" data-act="editLoc" data-id="">${IC.plus} Guagua</button></div></div>
+    <div class="list">${L.map(l => `<button class="irow" type="button" data-act="editLoc" data-id="${esc(l.id)}"><div><div class="i-name">${esc(l.name)}${l.active === false ? ' <span class="pill">Inactiva</span>' : ''}</div><div class="i-meta">${l.kind === 'store' ? 'Almacén principal' : l.kind === 'show' ? 'Área de exhibición' : 'Guagua'}${l.plate ? ' · Tablilla ' + esc(l.plate) : ''} · ${money(stockValue(l.id))} en inventario</div></div><span class="muted">Editar</span></button>`).join('')}</div>
+  </section>
+  <section class="card">
+    <h3>Racks especiales</h3>
+    <p class="small muted">Lugares con nombre que no siguen la numeración de los racks (pedidos de clientes, garantías, mezzanine…). Salen aparte en el conteo físico y como sugerencia en el campo Rack de cada artículo.</p>
+    <label class="field"><span>Uno por línea</span><textarea class="inp" id="c-sracks" rows="3" placeholder="Pedidos de clientes">${esc(specialRacks().join('\n'))}</textarea></label>
+    <div><button class="btn" type="button" data-act="saveSpecialRacks">Guardar racks especiales</button></div>
   </section>
   <section class="card">
     <h3>Categorías de inventario</h3>
@@ -2214,7 +2233,7 @@ function itemForm(it) {
     <label class="field"><span>Unidad</span><input class="inp" id="f-unit" value="${esc(it?.unit || 'ud')}" placeholder="ud, lb, pie"></label>
     <label class="field"><span>Mínimo en almacén</span><input class="inp" id="f-min" inputmode="decimal" value="${v('min')}"></label>
     <label class="field"><span>Mínimo en cada guagua</span><input class="inp" id="f-vanmin" inputmode="decimal" value="${v('vanMin')}"></label>
-    <label class="field"><span>Rack</span><input class="inp" id="f-rack" value="${v('rack')}"></label>
+    <label class="field"><span>Rack</span><input class="inp" id="f-rack" value="${v('rack')}" list="dl-racks" autocomplete="off"><datalist id="dl-racks">${specialRacks().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
     <label class="field"><span>Tablilla</span><input class="inp" id="f-shelf" value="${v('shelf')}"></label>
     <label class="field"><span>Otra localización</span><input class="inp" id="f-bin" value="${v('bin')}" placeholder="Pared 1, góndola, show room…"></label>
     <label class="field"><span>Código de barras</span><input class="inp" id="f-barcode" value="${v('barcode')}"></label>
@@ -2236,9 +2255,9 @@ function itemStock(it, office) {
   const today = movesToday().filter(m => m.item === it.id);
   return `<section><h4>Existencia por ubicación</h4>
   <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ubicación</th><th class="n">Cantidad</th><th class="n">Mínimo</th></tr></thead><tbody>
-  ${locs().map(l => { const q = qtyAt(it, l.id); const mn = l.kind === 'store' ? num(it.min) : num(it.vanMin); return `<tr><td>${esc(l.name)}${techs().find(t => t.van === l.id) ? ` <span class="small muted">· ${esc(techs().find(t => t.van === l.id).name)}</span>` : ''}</td><td class="n ${q < 0 ? 'neg' : (mn && q <= mn) ? 'k-uso' : ''}"><b>${fq(q)}</b></td><td class="n muted">${mn ? fq(mn) : '—'}</td></tr>`; }).join('')}
+  ${locs().map(l => { const q = qtyAt(it, l.id); const mn = l.kind === 'store' ? num(it.min) : l.kind === 'van' ? num(it.vanMin) : 0; return `<tr><td>${esc(l.name)}${techs().find(t => t.van === l.id) ? ` <span class="small muted">· ${esc(techs().find(t => t.van === l.id).name)}</span>` : ''}</td><td class="n ${q < 0 ? 'neg' : (mn && q <= mn) ? 'k-uso' : ''}"><b>${fq(q)}</b></td><td class="n muted">${mn ? fq(mn) : '—'}</td></tr>`; }).join('')}
   <tr><td><b>Total</b></td><td class="n"><b>${fq(qtyTotal(it))}</b></td><td></td></tr></tbody></table></div>
-  <div class="row-wrap">${office ? `<button class="btn sm" type="button" data-act="move" data-k="entrada" data-item="${esc(it.id)}">${IC.in} Entrada</button><button class="btn sm" type="button" data-act="move" data-k="transfer" data-item="${esc(it.id)}">${IC.swap} Transferir</button><button class="btn sm" type="button" data-act="move" data-k="venta" data-item="${esc(it.id)}">${IC.cart} Vender</button><button class="btn sm" type="button" data-act="move" data-k="ajuste" data-item="${esc(it.id)}">Ajustar</button>`
+  <div class="row-wrap">${office ? `<button class="btn sm" type="button" data-act="move" data-k="entrada" data-item="${esc(it.id)}">${IC.in} Entrada</button><button class="btn sm" type="button" data-act="move" data-k="transfer" data-item="${esc(it.id)}">${IC.swap} Transferir</button><button class="btn sm" type="button" data-act="move" data-k="venta" data-item="${esc(it.id)}">${IC.cart} Vender</button><button class="btn sm" type="button" data-act="move" data-k="ajuste" data-item="${esc(it.id)}">Ajustar</button>${showLoc() ? `<button class="btn sm" type="button" data-act="toShow" data-id="${esc(it.id)}" ${qtyAt(it, 'alm') > 0 ? '' : 'disabled'}>Pasar a ${esc(showLoc().name)}</button>${qtyAt(it, showLoc().id) > 0 ? `<button class="btn sm" type="button" data-act="fromShow" data-id="${esc(it.id)}">De ${esc(showLoc().name)} al almacén</button>` : ''}` : ''}`
     : van ? `<button class="btn sm primary" type="button" data-act="toVan" data-id="${esc(it.id)}">${IC.swap} La tomé del almacén</button>${qtyAt(it, van) > 0 ? `<button class="btn sm" type="button" data-act="toStore" data-id="${esc(it.id)}">La devolví al almacén</button>` : ''}` : ''}
     <button class="btn ghost sm" type="button" data-act="itemHist" data-id="${esc(it.id)}">Ver movimientos (30 días)</button></div>
   <div id="it-hist">${today.length ? `<div class="small muted">Hoy: ${today.map(m => `${esc(MOVE_KINDS[m.k] || m.k)} ${fq(m.qty)}${m.ref ? ' (' + esc(m.ref) + ')' : ''}`).join(' · ')}</div>` : ''}</div></section>`;
@@ -2281,13 +2300,15 @@ ACT.toggleItemActive = async el => {
   if (off && !(await confirmDlg('Desactivar artículo', `<p><b>${esc(it.name)}</b> dejará de aparecer en búsquedas y listas. Su historial se conserva.</p>`, 'Desactivar', true))) return;
   if (await quiet(() => call(() => itemRef(it.id).update({ active: !off, upd: nowIso() })))) { popModal(null); toast(off ? 'Artículo desactivado' : 'Artículo reactivado', 'ok'); }
 };
-async function quickTransfer(it, from, to, title) {
+async function quickTransfer(it, from, to, title, note = 'Registrado por el técnico') {
   const res = await qtyDlg(it, { loc: from, showLoc: false, showPrice: false, title, ok: 'Registrar', fixed: `De ${locName(from)} a ${locName(to)} · hay ${fq(qtyAt(it, from))} en ${locName(from)}` });
   if (!res) return;
-  const ok = await run('Guardando…', async () => { const mid = uid(12); await applyStock(it.id, { [from]: -res.qty, [to]: res.qty }, mid); await logMoves([mkMove('transfer', it, res.qty, { id: mid, from, to, note: 'Registrado por el técnico' })]); });
+  const ok = await run('Guardando…', async () => { const mid = uid(12); await applyStock(it.id, { [from]: -res.qty, [to]: res.qty }, mid); await logMoves([mkMove('transfer', it, res.qty, { id: mid, from, to, note })]); });
   if (ok) { popModal(null); toast('Transferencia registrada', 'ok'); }
 }
 ACT.toVan = el => { const it = S.items.get(el.dataset.id); const van = myTech()?.van; if (it && van) quickTransfer(it, 'alm', van, 'Pasar a mi guagua'); };
+ACT.toShow = el => { const it = S.items.get(el.dataset.id); const sl = showLoc(); if (it && sl) quickTransfer(it, 'alm', sl.id, `Pasar a ${sl.name}`, `A ${sl.name}`); };
+ACT.fromShow = el => { const it = S.items.get(el.dataset.id); const sl = showLoc(); if (it && sl) quickTransfer(it, sl.id, 'alm', `Devolver de ${sl.name} al almacén`, `De ${sl.name} al almacén`); };
 ACT.toStore = el => { const it = S.items.get(el.dataset.id); const van = myTech()?.van; if (it && van) quickTransfer(it, van, 'alm', 'Devolver al almacén'); };
 ACT.vanFix = async el => {
   const it = S.items.get(el.dataset.id); const van = myTech()?.van; if (!it || !van) return;
@@ -2495,12 +2516,18 @@ const SHEET_ROWS = 25;   // filas que caben en una hoja carta
 function countSheetSecs() {
   const u = S.ui; const loc = u.countLoc; const entries = countEntries();
   let arr = searchItems('', { cat: u.countCat }).filter(isStocked);
+  if (locs().find(l => l.id === loc)?.kind === 'show') {
+    arr = arr.filter(it => it.type === 'producto' || qtyAt(it, loc) !== 0 || entries[it.id] != null);
+    if (u.countInStock) arr = arr.filter(it => qtyAt(it, loc) !== 0 || entries[it.id] != null);
+    arr.sort((a, b) => (qtyAt(b, loc) > 0) - (qtyAt(a, loc) > 0) || natCmp(a.name, b.name));
+    return arr.length ? [{ rack: '', title: locName(loc), items: arr, groups: new Set(), pages: Math.max(1, Math.ceil(arr.length / SHEET_ROWS)) }] : [];
+  }
   if (u.countRack) arr = arr.filter(it => inPlace(it, u.countRack, u.countShelf));
   if (u.countInStock) arr = arr.filter(it => qtyAt(it, loc) !== 0 || entries[it.id] != null);
   arr.sort(byPlace);
   const secs = []; let cur = null;
-  for (const it of arr) { const r = rackOf(it); if (!cur || cur.rack !== r) secs.push(cur = { rack: r, items: [], groups: new Set() }); cur.items.push(it); cur.groups.add(shelfOf(it)); }
-  for (const sec of secs) sec.pages = Math.max(1, Math.ceil((sec.items.length + (sec.rack ? sec.groups.size : 0)) / SHEET_ROWS));
+  for (const it of arr) { const r = rackOf(it); if (!cur || cur.rack !== r) secs.push(cur = { rack: r, items: [], groups: new Set() }); cur.items.push(it); cur.groups.add(r ? shelfOf(it) : binOf(it)); }
+  for (const sec of secs) sec.pages = Math.max(1, Math.ceil((sec.items.length + sec.groups.size) / SHEET_ROWS));
   return secs;
 }
 function countSheetDoc(secs, sys) {
@@ -2509,11 +2536,11 @@ function countSheetDoc(secs, sys) {
   const body = secs.map(sec => {
     let lastSh = null, n = 0;
     const rows = sec.items.map(it => {
-      const shk = shelfOf(it) || '~';
-      const g = sec.rack && shk !== lastSh ? `<tr class="g"><td colspan="${cols}">${esc(shk === '~' ? 'Sin tablilla' : 'Tablilla ' + shk)}</td></tr>` : ''; lastSh = shk;
+      const shk = (sec.rack ? shelfOf(it) : binOf(it)) || '~';
+      const g = !sec.title && shk !== lastSh ? `<tr class="g"><td colspan="${cols}">${esc(sec.rack ? (shk === '~' ? 'Sin tablilla' : 'Tablilla ' + shk) : (shk === '~' ? 'Sin ubicación' : String(it.bin).trim()))}</td></tr>` : ''; lastSh = shk;
       return `${g}<tr><td class="n i">${++n}</td><td class="mono">${esc(it.sku || '')}</td><td class="desc">${esc(trunc(it.name, 64))}</td>${sys ? `<td class="n">${fq(qtyAt(it, loc))}</td>` : ''}<td class="box"></td><td></td></tr>`;
     }).join('');
-    const title = placeLabel(sec.rack || '~', shF);
+    const title = sec.title || placeLabel(sec.rack || '~', shF);
     return `<section class="rk"><table><colgroup><col style="width:9mm"><col style="width:34mm"><col>${sys ? '<col style="width:17mm">' : ''}<col style="width:24mm"><col style="width:34mm"></colgroup>
       <thead><tr><td colspan="${cols}" class="hdc"><div class="hd"><div><div class="sm">${esc(b.name || '')} · Hoja de conteo · ${esc(locName(loc))}</div><h1>${esc(title)}</h1></div><div class="sm r">${sec.items.length} artículos<br>Impresa el ${esc(today)}</div></div></td></tr>
       <tr><th class="n">#</th><th>Código</th><th>Descripción</th>${sys ? '<th class="n">Sistema</th>' : ''}<th class="c">Contado</th><th>Notas</th></tr></thead>
@@ -2603,8 +2630,39 @@ ACT.countNewHere = el => {
   if (q && /\d/.test(q) && !/\s/.test(q)) set('f-sku', q.toUpperCase()); else if (q) set('f-name', q.toUpperCase());
   setTimeout(() => M?.querySelector(q && /\d/.test(q) && !/\s/.test(q) ? '#f-name' : '#f-sku')?.focus(), 60);
 };
+CHG.countRackSel = async el => {
+  if (el.value !== '__new') { S.ui.countRack = el.value; S.ui.countShelf = ''; schedule(); return; }
+  el.value = S.ui.countRack || '';
+  const res = await formDlg('Rack especial', `<p class="small muted">Para un lugar que no sigue la numeración de los racks: pedidos de clientes, garantías, devoluciones a suplidores, mezzanine…</p><label class="field"><span>Nombre</span><input class="inp" id="sr-name" placeholder="Ej.: Pedidos de clientes" autofocus autocomplete="off"></label>`, 'Crear', layer => { const n = $('#sr-name', layer).value.trim(); if (!n) { toast('Escribe el nombre.', 'warn'); return false; } return n; });
+  if (!res) return;
+  const k = locKey(res); if (isNumRack(k)) { toast('Ese es un rack con número: ya sale en la lista cuando tiene piezas.', 'warn'); return; }
+  const cur = specialRacks();
+  if (!cur.some(n => locKey(n) === k) && !(await run('Guardando…', () => saveCfg({ specialRacks: [...cur, res] })))) return;
+  S.ui.countRack = k; S.ui.countShelf = ''; schedule(); toast(`Listo: "${res}". Con "Añadir a este rack" le pones piezas.`, 'ok');
+};
+ACT.saveSpecialRacks = async () => {
+  const list = []; const seen = new Set();
+  for (const n of ($('#c-sracks')?.value || '').split('\n').map(x => x.trim()).filter(Boolean)) { const k = locKey(n); if (!isNumRack(k) && !seen.has(k)) { seen.add(k); list.push(n); } }
+  if (await run('Guardando…', () => saveCfg({ specialRacks: list }))) toast('Racks especiales guardados', 'ok');
+};
+// Enseres que el Excel marcaba "Show room" y todavía no tienen unidades en el showroom
+const showCands = loc => itemsArr().filter(it => it.type === 'producto' && it.active !== false && /show\s*room/i.test(it.bin || '') && qtyAt(it, 'alm') >= 1 && qtyAt(it, loc) <= 0);
+ACT.showFill = async () => {
+  const sl = showLoc(); if (!sl || !guard()) return; const C = showCands(sl.id); if (!C.length) return;
+  if (!(await confirmDlg(`Pasar a ${sl.name}`, `<p>Se pasa <b>1 unidad</b> de cada uno de los <b>${C.length}</b> enseres que el inventario tenía marcados "Show room": la que está en exhibición. Las demás unidades se quedan en el almacén.</p><p class="small muted">Queda anotado en Movimientos. Después cuenta ${esc(sl.name)} para corregir lo que no esté.</p>`, 'Pasar'))) return;
+  const moves = []; let fail = null;
+  for (let i = 0; i < C.length; i++) {
+    if (i % 4 === 0) busy(`Pasando ${i + 1} de ${C.length}…`, i / C.length);
+    const it = C[i]; const mid = uid(12);
+    try { await applyStock(it.id, { alm: -1, [sl.id]: 1 }, mid); moves.push(mkMove('transfer', it, 1, { id: mid, from: 'alm', to: sl.id, note: `A ${sl.name} (marcado "Show room")` })); } catch (e) { fail = e; break; }
+  }
+  try { if (moves.length) await logMoves(moves, `${ymd()}~showroom-${uid(4)}`); } catch (e) { console.warn(e); }
+  busy(null);
+  toast(fail ? `Se pasaron ${moves.length} de ${C.length}. ${errMsg(fail)}` : `${moves.length} enseres pasados a ${sl.name}`, fail ? 'err' : 'ok'); schedule();
+};
 ACT.countRackStep = el => {
   const all = itemsArr().filter(it => isStocked(it) && it.active !== false); const set = new Set(all.map(rackOf));
+  for (const n of specialRacks()) set.add(locKey(n));
   const racks = [...set].filter(Boolean).sort(natCmp); if (set.has('')) racks.push('~');
   const i = racks.indexOf(S.ui.countRack) + num(el.dataset.d); if (i < 0 || i >= racks.length) return;
   S.ui.countRack = racks[i]; S.ui.countShelf = ''; window.scrollTo(0, 0); schedule();
@@ -2867,17 +2925,18 @@ ACT.editTech = async el => {
   if (await run('Guardando…', () => saveCfg(patch))) toast('Técnico guardado', 'ok');
 };
 ACT.editLoc = async el => {
-  const id = el.dataset.id || ''; const l = id ? { id, ...(cfg().locations || DEFAULT_CFG.locations)[id] } : null;
-  const res = await formDlg(l ? 'Editar ubicación' : 'Nueva guagua', `
+  const id = el.dataset.id || ''; const l = id ? { id, ...(cfg().locations || DEFAULT_CFG.locations)[id] } : el.dataset.kind === 'show' ? { id: '', kind: 'show', name: 'Showroom', isNew: true } : null;
+  const res = await formDlg(l && !l.isNew ? 'Editar ubicación' : l?.kind === 'show' ? 'Nueva área de exhibición' : 'Nueva guagua', `
     <label class="field"><span>Nombre</span><input class="inp" id="l-name" value="${esc(l?.name || '')}" autofocus placeholder="Ej.: Guagua 3"></label>
-    ${l?.kind === 'store' ? '' : `<label class="field"><span>Tablilla</span><input class="inp" id="l-plate" value="${esc(l?.plate || '')}"></label>`}
-    ${l && l.kind !== 'store' ? `<label class="chk"><input type="checkbox" id="l-active" ${l.active === false ? '' : 'checked'}> Activa</label>` : ''}`, 'Guardar', layer => {
+    ${l?.kind === 'store' || l?.kind === 'show' ? '' : `<label class="field"><span>Tablilla</span><input class="inp" id="l-plate" value="${esc(l?.plate || '')}"></label>`}
+    ${l?.kind === 'show' ? '<p class="small muted">Los enseres en exhibición. Se pasan desde la ficha del artículo, se venden desde aquí en la venta de mostrador ("Sale de") y se cuentan en Conteo físico.</p>' : ''}
+    ${l && l.kind !== 'store' && !l.isNew ? `<label class="chk"><input type="checkbox" id="l-active" ${l.active === false ? '' : 'checked'}> Activa</label>` : ''}`, 'Guardar', layer => {
     const name = $('#l-name', layer).value.trim(); if (!name) { toast('Escribe el nombre.', 'warn'); return false; }
     return { name, plate: $('#l-plate', layer)?.value.trim() || '', active: $('#l-active', layer) ? $('#l-active', layer).checked : true };
   });
   if (!res) return;
-  const lid = id || 'g' + uid(5);
-  const entry = l?.kind === 'store' ? { name: res.name, kind: 'store', order: 0 } : { name: res.name, plate: res.plate, kind: 'van', active: res.active, order: l?.order ?? vans().length + 1 };
+  const lid = id || (l?.kind === 'show' ? 'show' : 'g' + uid(5));
+  const entry = l?.kind === 'store' ? { name: res.name, kind: 'store', order: 0 } : l?.kind === 'show' ? { name: res.name, kind: 'show', order: 0, active: res.active } : { name: res.name, plate: res.plate, kind: 'van', active: res.active, order: l?.order ?? vans().length + 1 };
   if (await run('Guardando…', () => saveCfg({ locations: { [lid]: entry } }))) toast('Ubicación guardada', 'ok');
 };
 ACT.linkMe = async el => {
@@ -2957,7 +3016,7 @@ const lc = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : '';
 const withIvu = n => r2(num(n) + ivuOf(n));
 const fees = () => ({ ...DEFAULT_FEES, ...(cfg().fees || {}) });
 const mfrFor = brand => (Array.isArray(cfg().mfr) ? cfg().mfr : []).find(m => m && brand && norm(m.brand) === norm(brand)) || null;
-const locTxt = it => [it.rack && 'Rack ' + it.rack, it.shelf && 'Tablilla ' + it.shelf].filter(Boolean).join(' · ') || (it.bin || '');
+const locTxt = it => [it.rack && rackName(locKey(it.rack)), it.shelf && 'Tablilla ' + it.shelf].filter(Boolean).join(' · ') || (it.bin || '');
 function visitFeeFor(o) {
   const f = fees();
   const brands = [o.appl?.brand, ...(o.checks || []).map(c => c.brand)].filter(Boolean).map(norm);
@@ -4821,7 +4880,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.11.25-fffbeb';
+const APP_VERSION = '2026.11.30-4398b3';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
