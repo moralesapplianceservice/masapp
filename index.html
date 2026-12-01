@@ -408,6 +408,9 @@ body.modal-open{overflow:hidden}
 .ca-res{margin-top:8px;max-height:52vh;overflow:auto}
 .cnt-grp-h{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .cnt-grp-h .btn{font-weight:600}
+.tbl tr.mv-sers td{padding-top:0}
+.tbl tr:has(+ tr.mv-sers) td{border-bottom:0}
+.tbl tr.mv-sers textarea{min-height:0}
 @media (max-width:720px){.cnt-grp-h{justify-content:flex-start;max-width:calc(100vw - 56px)}}
 .lnk{background:none;border:0;padding:0;color:var(--accent,#1750C2);font:inherit;font-weight:600;cursor:pointer;text-decoration:underline}
 .ca-row{display:flex;align-items:center;gap:10px;justify-content:space-between}
@@ -733,6 +736,11 @@ const itemsArr = () => [...S.items.values()];
 const qtyAt = (it, loc) => num(it?.stock?.[loc]);
 const qtyTotal = it => Object.values(it?.stock || {}).reduce((s, v) => s + num(v), 0);
 const isStocked = it => it && it.type !== 'servicio';
+// Series de los enseres en existencia: se anotan al recibirlos (o en su ficha) y salen al venderlos. Se comparan sin espacios ni mayúsculas.
+const serKey = v => String(v ?? '').toUpperCase().replace(/\s+/g, '');
+function serList(t) { const out = [], seen = new Set(); for (const x of (Array.isArray(t) ? t : String(t ?? '').split(/[\n,;]+/))) { const v = String(x ?? '').trim(); const k = serKey(v); if (k && !seen.has(k)) { seen.add(k); out.push(v); } } return out; }
+const serAdd = (cur, add) => serList([...(cur || []), ...(add || [])]);
+const serDel = (cur, del) => { const ks = new Set((del || []).map(serKey)); return (cur || []).filter(x => !ks.has(serKey(x))); };
 const itemHay = it => it._h || (it._h = norm([it.sku, it.subs, it.name, it.brand, it.fits, it.cat, it.barcode, it.bin, it.rack, it.shelf, it.supplier, (it.serials || []).join(' ')].join(' ')));
 // Un número de pieza exacto (o uno de sus cambios) sale primero; después los que empiezan igual; luego por nombre.
 const pnKey = s => norm(s).replace(/[\s\-./]/g, '');
@@ -1563,6 +1571,14 @@ function deviceCard() {
     ${S.me && myTech() ? (linked && linked.id === S.profile ? `<p class="small muted">Tu cuenta está vinculada a ${esc(linked.name)}: la app abrirá tu ruta en cualquier dispositivo.</p>` : `<button class="btn sm" type="button" data-act="linkMe" data-id="${esc(S.profile)}">Abrir siempre como ${esc(myTech().name)} con mi cuenta</button>`) : ''}
   </section>`;
 }
+// Reparación (1 dic 2026): un error guardaba como "Pieza" y sin categoría lo que se editaba desde Inventario.
+function fixCard() {
+  if (!itemsArr().length) return '';
+  const fx = cfg().fixTypes;
+  const pick = (label, cls) => `<label class="btn ${cls}">${label}<input type="file" accept=".json,application/json" data-ch="fixTypesFile" hidden></label>`;
+  if (fx) return `<section class="card"><div class="sec-head"><h3>Reparar tipo y categoría</h3>${pick('Repasar otra vez', 'sm')}</div><p class="small muted">Reparado el ${esc(fmtDateTime(fx.at))}: ${fmtN(fx.n)} ${fx.n === 1 ? 'artículo' : 'artículos'}. Si alguna computadora siguió con la versión vieja abierta, puedes repasar con el mismo archivo.</p></section>`;
+  return `<section class="card imp" id="fix-types"><div class="grow"><h3>Reparar tipo y categoría</h3><p class="small">Un error (ya corregido) hacía que los artículos guardados desde Inventario quedaran como <b>Pieza</b> y sin categoría. Escoge el archivo <b>MAS reparar tipos.json</b> que te envió Claude: les devuelve el tipo y la categoría que tenían. No toca existencias, precios, series ni nada más.</p></div><div class="row-wrap">${pick('Escoger el archivo de reparación', 'primary')}</div></section>`;
+}
 function vAjustes() {
   const b = biz(); const office = isOffice();
   const T = Object.entries(cfg().techs || {}).map(([id, v]) => ({ id, ...v })).sort((a, b2) => (a.active === false) - (b2.active === false) || String(a.name).localeCompare(String(b2.name)));
@@ -1571,6 +1587,7 @@ function vAjustes() {
   <section><h1>Ajustes</h1></section>
   ${deviceCard()}
   ${office ? `
+  ${fixCard()}
   ${impCard()}
   <section class="card">
     <h3>Negocio</h3>
@@ -2229,7 +2246,7 @@ function itemForm(it) {
     <label class="field"><span>Código o número de pieza</span><input class="inp" id="f-sku" value="${v('sku')}" autocomplete="off"></label>
   </div>
   <div class="grid3">
-    <label class="field"><span>Tipo</span><select class="inp" id="f-type">${Object.entries(ITEM_TYPES).map(([k, l]) => `<option value="${k}" ${(it?.type || 'pieza') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="field"><span>Tipo</span><select class="inp" id="f-type" data-ch="itemTypeSel">${Object.entries(ITEM_TYPES).map(([k, l]) => `<option value="${k}" ${(it?.type || 'pieza') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="field"><span>Categoría</span><input class="inp" id="f-cat" list="dl-cats" value="${v('cat')}" autocomplete="off"><datalist id="dl-cats">${cats.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist></label>
     <label class="field"><span>Marca</span><input class="inp" id="f-brand" list="dl-ibrands" value="${v('brand')}" autocomplete="off"><datalist id="dl-ibrands">${BRANDS.map(b => `<option value="${esc(b)}"></option>`).join('')}</datalist></label>
   </div>
@@ -2249,10 +2266,17 @@ function itemForm(it) {
   <label class="field"><span>Números equivalentes (cambios), separados por coma</span><input class="inp mono" id="f-subs" value="${v('subs')}" placeholder="Ej.: W10130913, 8540024"></label>
   <div class="grid2"><label class="field"><span>Garantía del fabricante (equipos)</span><input class="inp" id="f-warranty" value="${v('warranty')}" placeholder="Si se deja vacío se usa la de la marca en Ajustes"></label><label class="field"><span>Teléfono de garantía</span><input class="inp" id="f-wphone" type="tel" value="${v('wphone')}"></label></div>
   <label class="field"><span>Notas</span><input class="inp" id="f-notes" value="${v('notes')}"></label>
-  ${it?.serials?.length ? `<p class="small muted">Series en existencia: <span class="mono">${esc(it.serials.join(', '))}</span></p>` : ''}${it?.recv ? `<p class="small muted">Última vez recibido: ${esc(fmtDateY(it.recv))}</p>` : ''}
+  ${itemSersField(it)}${it?.recv ? `<p class="small muted">Última vez recibido: ${esc(fmtDateY(it.recv))}</p>` : ''}
   ${it ? '' : `<div class="grid2"><label class="field"><span>Cantidad que hay ahora</span><input class="inp" id="f-qty0" inputmode="decimal" placeholder="0"></label><label class="field"><span>En</span><select class="inp" id="f-loc0">${locs().map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select></label></div>`}
   </section>`;
 }
+const sersHint = (n, it) => `${n === 1 ? '1 anotada' : fmtN(n) + ' anotadas'}${it && isStocked(it) ? ` · ${fq(qtyTotal(it))} en existencia` : ''}`;
+function itemSersField(it) {
+  const sers = it?.serials || []; const txt = sers.join('\n');
+  return `<div id="f-sers-box" ${(it?.type || 'pieza') === 'producto' || sers.length ? '' : 'hidden'}><label class="field"><span>Series en existencia, una por línea · <span id="f-sers-n">${esc(sersHint(sers.length, it))}</span></span><textarea class="inp mono" id="f-serials" rows="${Math.min(8, Math.max(2, sers.length + 1))}" data-in="itemSers" data-id="${esc(it?.id || '')}" data-orig="${esc(txt)}" placeholder="Escribe o escanea la serie de cada enser que hay" autocomplete="off">${esc(txt)}</textarea></label></div>`;
+}
+INP.itemSers = el => { const sh = el.closest('.sheet'); const n = sh && $('#f-sers-n', sh); if (n) n.textContent = sersHint(serList(el.value).length, S.items.get(el.dataset.id)); };
+CHG.itemTypeSel = el => { const sh = el.closest('.sheet'); const box = sh && $('#f-sers-box', sh); if (box) box.hidden = el.value !== 'producto' && !$('#f-serials', sh)?.value.trim(); };
 function itemInfo(it) {
   return `<section class="kv"><div><span>Código</span><span class="mono">${esc(it.sku || '—')}</span>${it.subs ? ` · Cambios: <span class="mono">${esc(it.subs)}</span>` : ''}</div>${locTxt(it) ? `<div><span>Dónde está</span>${esc(locTxt(it))}</div>` : ''}<div><span>Tipo y categoría</span>${esc([ITEM_TYPES[it.type], it.cat, it.brand].filter(Boolean).join(' · '))}</div>${it.fits ? `<div><span>Sirve para</span>${esc(it.fits)}</div>` : ''}<div><span>Precio</span><b>${money(it.price)}</b>${it.bin ? ` · Estante ${esc(it.bin)}` : ''}</div>${it.notes ? `<div><span>Notas</span>${esc(it.notes)}</div>` : ''}</section>`;
 }
@@ -2281,7 +2305,9 @@ ACT.itemHist = async el => {
 // Se lee SOLO dentro de la ventana del artículo: la página de Inventario detrás tiene sus propios filtros (tipo, categoría…)
 function readItemForm(root) {
   const g = id => ($('#' + id, root)?.value ?? '').trim();
-  return { name: g('f-name'), sku: g('f-sku'), subs: g('f-subs'), type: g('f-type') || 'pieza', cat: g('f-cat'), brand: g('f-brand'), fits: g('f-fits'), cost: r2(num(g('f-cost'))), price: r2(num(g('f-price'))), unit: g('f-unit') || 'ud', min: r2(num(g('f-min'))), vanMin: r2(num(g('f-vanmin'))), rack: g('f-rack'), shelf: g('f-shelf'), bin: g('f-bin'), barcode: g('f-barcode'), supplier: g('f-supplier'), warranty: g('f-warranty'), wphone: g('f-wphone'), notes: g('f-notes') };
+  const sr = $('#f-serials', root); const sers = sr ? serList(sr.value) : null;
+  const ser = sers && sers.join('\n') !== serList(sr.dataset.orig || '').join('\n') ? { serials: sers } : {};
+  return { ...ser, name: g('f-name'), sku: g('f-sku'), subs: g('f-subs'), type: g('f-type') || 'pieza', cat: g('f-cat'), brand: g('f-brand'), fits: g('f-fits'), cost: r2(num(g('f-cost'))), price: r2(num(g('f-price'))), unit: g('f-unit') || 'ud', min: r2(num(g('f-min'))), vanMin: r2(num(g('f-vanmin'))), rack: g('f-rack'), shelf: g('f-shelf'), bin: g('f-bin'), barcode: g('f-barcode'), supplier: g('f-supplier'), warranty: g('f-warranty'), wphone: g('f-wphone'), notes: g('f-notes') };
 }
 ACT.saveItem = async el => {
   const id = el.dataset.id || null;
@@ -2363,9 +2389,12 @@ function mvLines() {
     if (k === 'transfer') cells = `<td class="n">${fq(qtyAt(it, mv.from))}</td><td class="n">${inp('qty', 'Cantidad')}</td>`;
     if (k === 'venta') cells = `<td class="n">${isStocked(it) ? fq(qtyAt(it, mv.from)) : '—'}</td><td class="n">${inp('qty', 'Cantidad')}</td><td class="n">${inp('price', 'Precio')}</td><td class="n" id="mv-sub-${i}">${money(num(ln.qty) * num(ln.price))}</td>`;
     if (k === 'ajuste') { const cur = qtyAt(it, mv.to); cells = `<td class="n">${fq(cur)}</td><td class="n">${inp('real', 'Cantidad real')}</td><td class="n" id="mv-sub-${i}">${adjDiff(ln, cur)}</td>`; }
-    return `<tr><td class="nm"><b>${esc(it.name)}</b><div class="small muted mono">${esc(it.sku || '')}</div></td>${cells}<td><button class="icon-btn" type="button" data-act="mvRm" data-i="${i}" aria-label="Quitar ${esc(it.name)}">${IC.x}</button></td></tr>`;
+    const serRow = k === 'entrada' && it.type === 'producto' ? `<tr class="mv-sers"><td colspan="${cols.length + 2}"><label class="field"><span>Series de los que entran (opcional) · <span id="mv-sn-${i}">${esc(mvSersTxt(ln))}</span></span><textarea class="inp mono" id="mv-sers-${i}" rows="${Math.min(6, Math.max(2, Math.round(num(ln.qty)) || 1))}" data-in="mvSers" data-i="${i}" placeholder="Una serie por línea. Con el escáner, una tras otra." autocomplete="off">${esc(ln.sers || '')}</textarea></label></td></tr>` : '';
+    return `<tr><td class="nm"><b>${esc(it.name)}</b><div class="small muted mono">${esc(it.sku || '')}</div></td>${cells}<td><button class="icon-btn" type="button" data-act="mvRm" data-i="${i}" aria-label="Quitar ${esc(it.name)}">${IC.x}</button></td></tr>${serRow}`;
   }).join('')}</tbody></table></div>`;
 }
+const mvSersTxt = ln => `${fmtN(serList(ln.sers).length)} de ${fq(r2(num(ln.qty)))}`;
+INP.mvSers = el => { const mv = S.mv; const ln = mv?.lines[num(el.dataset.i)]; if (!ln) return; ln.sers = el.value; const c = mv.layer.querySelector('#mv-sn-' + el.dataset.i); if (c) c.textContent = mvSersTxt(ln); };
 const adjDiff = (ln, cur) => { if (ln.real === '') return '<span class="muted">—</span>'; const d = r2(num(ln.real) - cur); return `<span class="${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${fq(d)}</span>`; };
 function mvTotals() {
   const mv = S.mv;
@@ -2382,6 +2411,7 @@ INP.mvField = CHG.mvField = el => {
 INP.mvLine = el => {
   const mv = S.mv; if (!mv) return; const i = num(el.dataset.i); const ln = mv.lines[i]; if (!ln) return;
   ln[el.dataset.f] = el.value;
+  const sn = mv.layer.querySelector('#mv-sn-' + i); if (sn) sn.textContent = mvSersTxt(ln);
   const cell = mv.layer.querySelector('#mv-sub-' + i);
   if (cell) { if (mv.kind === 'entrada') cell.textContent = money(num(ln.qty) * num(ln.cost)); else if (mv.kind === 'venta') cell.textContent = money(num(ln.qty) * num(ln.price)); else if (mv.kind === 'ajuste') cell.innerHTML = adjDiff(ln, qtyAt(S.items.get(ln.item), mv.to)); }
   mv.layer.querySelector('#mv-totals').innerHTML = mvTotals();
@@ -2408,6 +2438,11 @@ ACT.mvSubmit = async () => {
     if (k !== 'ajuste' && r2(num(ln.qty)) <= 0) { toast(`Revisa la cantidad de ${ln.it.name}.`, 'warn'); return; }
     if (k === 'ajuste' && String(ln.real).trim() === '') { toast(`Escribe la cantidad real de ${ln.it.name}.`, 'warn'); return; }
   }
+  if (k === 'entrada') {
+    for (const ln of lines) { const n = ln.it.type === 'producto' ? serList(ln.sers).length : 0; if (n > r2(num(ln.qty))) { toast(`Hay ${n} series para ${fq(r2(num(ln.qty)))} de ${ln.it.name}. Revisa la cantidad o las series.`, 'warn'); return; } }
+    const rep = lines.flatMap(ln => ln.it.type === 'producto' ? serList(ln.sers).filter(x => (ln.it.serials || []).some(y => serKey(y) === serKey(x))) : []);
+    if (rep.length && !(await confirmDlg('Series ya anotadas', `<p>${rep.length === 1 ? 'Esta serie ya estaba anotada' : 'Estas series ya estaban anotadas'} en el inventario: <span class="mono">${esc(rep.join(', '))}</span>.</p><p class="small muted">Si de verdad entran otra vez, continúa; no se repiten en la lista.</p>`, 'Continuar'))) return;
+  }
   if (k === 'transfer' || k === 'venta') {
     const short = lines.filter(ln => isStocked(ln.it) && qtyAt(ln.it, mv.from) < r2(num(ln.qty)));
     if (short.length && !(await confirmDlg('Existencia insuficiente', `<p>El sistema no tiene suficiente en ${esc(locName(mv.from))} de: ${short.map(s => '<b>' + esc(s.it.name) + '</b>').join(', ')}.</p><p class="small muted">Si de verdad lo tienes, continúa y corrígelo luego con un conteo.</p>`, 'Continuar'))) return;
@@ -2418,7 +2453,7 @@ ACT.mvSubmit = async () => {
     const ln = lines[i]; const it = ln.it; const q = r2(num(ln.qty)); const mid = uid(12);
     busy(`Guardando ${i + 1} de ${lines.length}…`, i / lines.length);
     try {
-      if (k === 'entrada') { const extra = mv.updCost && num(ln.cost) > 0 ? { cost: r2(num(ln.cost)) } : undefined; await applyStock(it.id, { [mv.to]: q }, mid, extra); moves.push(mkMove('entrada', it, q, { id: mid, to: mv.to, ref, cost: r2(num(ln.cost)), note: mv.supplier ? 'Suplidor: ' + mv.supplier : '' })); }
+      if (k === 'entrada') { const sers = it.type === 'producto' ? serList(ln.sers) : []; const extra = { recv: ymd(), ...(mv.updCost && num(ln.cost) > 0 ? { cost: r2(num(ln.cost)) } : {}), ...(sers.length ? { serials: serAdd(it.serials, sers) } : {}) }; await applyStock(it.id, { [mv.to]: q }, mid, extra); moves.push(mkMove('entrada', it, q, { id: mid, to: mv.to, ref, cost: r2(num(ln.cost)), note: [mv.supplier ? 'Suplidor: ' + mv.supplier : '', sers.length ? 'Series: ' + sers.join(', ') : ''].filter(Boolean).join(' · ') })); }
       if (k === 'transfer') { await applyStock(it.id, { [mv.from]: -q, [mv.to]: q }, mid); moves.push(mkMove('transfer', it, q, { id: mid, from: mv.from, to: mv.to })); }
       if (k === 'venta') { if (isStocked(it)) await applyStock(it.id, { [mv.from]: -q }, mid); moves.push(mkMove('venta', it, q, { id: mid, from: isStocked(it) ? mv.from : null, ref, price: r2(num(ln.price)), note: mv.cust ? 'Cliente: ' + mv.cust : '' })); }
       if (k === 'ajuste') { const real = r2(num(ln.real)); const r = await setStock(it.id, mv.to, real, mid); const d = r.diff[mv.to] || 0; if (d) moves.push(mkMove('ajuste', it, d, { id: mid, to: mv.to, note: mv.reason })); }
@@ -2669,6 +2704,52 @@ ACT.showFill = async () => {
   busy(null);
   toast(fail ? `Se pasaron ${moves.length} de ${C.length}. ${errMsg(fail)}` : `${moves.length} enseres pasados a ${sl.name}`, fail ? 'err' : 'ok'); schedule();
 };
+/* ---------- Reparar tipo y categoría con el archivo de reparación (o el de los datos iniciales) ---------- */
+CHG.fixTypesFile = async el => {
+  const file = el.files && el.files[0]; el.value = ''; if (!file || !guard()) return;
+  let data = null; try { data = JSON.parse(await file.text()); } catch (e) { console.warn(e); }
+  const src = Array.isArray(data?.fix) ? data.fix.map(r => Array.isArray(r) ? { id: r[0], type: r[1], cat: r[2] } : r) : Array.isArray(data?.items) ? data.items : null;
+  if (!src) { toast('Ese no es el archivo de reparación. Escoge "MAS reparar tipos.json".', 'err'); return; }
+  const plan = [];
+  for (const o of src) {
+    const it = o && o.id && S.items.get(o.id); if (!it) continue;
+    const p = {};
+    if (o.type && o.type !== 'pieza' && ITEM_TYPES[o.type] && it.type === 'pieza') p.type = o.type;
+    if (o.cat && !String(it.cat || '').trim()) p.cat = String(o.cat);
+    if (Object.keys(p).length) plan.push([it.id, p]);
+  }
+  plan.sort((a, b) => (b[1].type ? 1 : 0) - (a[1].type ? 1 : 0));   // primero los que vuelven a ser Producto
+  // creados a mano (sin marca de dónde vinieron) que quedaron como Pieza y sin categoría: el archivo no sabe qué eran
+  const loose = itemsArr().filter(it => it.active !== false && !it.src && it.type === 'pieza' && !String(it.cat || '').trim()).sort((a, b) => natCmp(a.name, b.name));
+  S.fix = { plan, loose };
+  const nT = {}; for (const [, p] of plan) if (p.type) nT[p.type] = (nT[p.type] || 0) + 1;
+  const nC = plan.filter(([, p]) => p.cat).length;
+  const sample = plan.slice(0, 8).map(([id, p]) => { const it = S.items.get(id); return `<li>${esc(it.name)} → ${esc([p.type && ITEM_TYPES[p.type], p.cat].filter(Boolean).join(' · '))}</li>`; }).join('');
+  pushModal(`<header class="sh-head"><h3>Reparar tipo y categoría</h3>${closeBtn}</header><div class="sh-body" id="fix-body">
+    ${plan.length ? `<p><b>${fmtN(plan.length)}</b> ${plan.length === 1 ? 'artículo perdió' : 'artículos perdieron'} su tipo o su categoría:</p><ul class="small">${Object.entries(nT).map(([t, n]) => `<li>${fmtN(n)} vuelven a ser <b>${esc(ITEM_TYPES[t])}</b></li>`).join('')}${nC ? `<li>${fmtN(nC)} recuperan su categoría</li>` : ''}</ul><p class="small muted">Por ejemplo:</p><ul class="small">${sample}</ul>` : '<p>No hay nada que reparar: todos los artículos del archivo tienen su tipo y su categoría.</p>'}
+    ${fixLooseHtml(loose)}
+  </div><footer class="sh-foot"><button class="btn" type="button" data-act="closeModal">${plan.length ? 'Cancelar' : 'Cerrar'}</button>${plan.length ? `<button class="btn primary" type="button" data-act="fixTypesGo">Reparar ${fmtN(plan.length)}</button>` : ''}</footer>`, { wide: true });
+};
+const fixLooseHtml = loose => loose.length ? `<h4>Revisa a mano</h4><p class="small muted">${loose.length === 1 ? 'Este artículo se creó' : `Estos ${fmtN(loose.length)} artículos se crearon`} a mano y ${loose.length === 1 ? 'quedó' : 'quedaron'} como Pieza y sin categoría; el archivo no sabe qué eran. Si es un enser, ábrelo y ponle Producto y su categoría.</p><div class="list">${loose.slice(0, 60).map(it => `<button class="irow" type="button" data-act="openItem" data-id="${esc(it.id)}"><div><div class="i-name">${esc(it.name)}</div><div class="i-meta">${esc([it.sku, it.brand].filter(Boolean).join(' · '))}</div></div><span class="muted">Abrir</span></button>`).join('')}</div>` : '';
+ACT.fixTypesGo = async () => {
+  const F = S.fix; if (!F || !guard()) return; const L = topModal()?.layer;
+  let done = 0, fail = null;
+  for (let i = 0; i < F.plan.length; i += 8) {
+    busy(`Reparando ${Math.min(i + 8, F.plan.length)} de ${F.plan.length}…`, i / F.plan.length);
+    const part = F.plan.slice(i, i + 8).filter(([id]) => S.items.has(id));
+    try { await Promise.all(part.map(([id, p]) => call(() => itemRef(id).update({ ...p, upd: nowIso() })))); done += part.length; }
+    catch (e) { fail = e; break; }
+  }
+  busy(null);
+  if (done) { try { await saveCfg({ fixTypes: { at: nowIso(), n: done } }); } catch (e) { console.warn(e); } }
+  if (fail) { toast(`Se repararon ${done} de ${F.plan.length}. ${errMsg(fail)} Escoge el archivo otra vez para seguir.`, 'err'); return; }
+  toast(`Listo: ${fmtN(done)} ${done === 1 ? 'artículo reparado' : 'artículos reparados'}.`, 'ok');
+  const body = L && $('#fix-body', L);
+  if (body && F.loose.length) { body.innerHTML = `<p><b>Listo:</b> ${fmtN(done)} ${done === 1 ? 'artículo reparado' : 'artículos reparados'}.</p>${fixLooseHtml(F.loose)}`; const ft = L.querySelector('.sh-foot'); if (ft) ft.innerHTML = '<button class="btn primary" type="button" data-act="closeModal">Cerrar</button>'; }
+  else popModal(null);
+  schedule();
+};
+
 /* ---------- Ubicar en un rack lo que está "Sin rack" (uno o un grupo entero, como todo "Pared 1") ---------- */
 let PLACE_GROUPS = new Map();
 function rackChoices() {
@@ -3638,7 +3719,8 @@ const serArr = (l, n) => { const a = (Array.isArray(l.sers) ? l.sers : (l.serial
 const serJoin = a => a.map(x => String(x).trim()).filter(Boolean).join(', ');
 function serHtml(l, i) {
   const n = serCount(l); const a = serArr(l, n); l.sers = a; l.serial = serJoin(a);
-  return a.map((v, k) => `<input class="inp" id="sl-serial-${i}${k ? '-' + k : ''}" placeholder="${n > 1 ? `Número de serie ${k + 1} de ${n}` : 'Número de serie'}" value="${esc(v)}" data-in="saleSer" data-i="${i}" data-k="${k}" autocomplete="off" aria-label="Número de serie ${k + 1}">`).join('');
+  const have = S.items.get(l.item)?.serials || [];   // las series anotadas en existencia salen como sugerencia
+  return a.map((v, k) => `<input class="inp" id="sl-serial-${i}${k ? '-' + k : ''}" placeholder="${n > 1 ? `Número de serie ${k + 1} de ${n}` : 'Número de serie'}${have.length ? ' (escoge o escribe)' : ''}" value="${esc(v)}" data-in="saleSer" data-i="${i}" data-k="${k}" ${have.length ? `list="sl-serdl-${i}"` : ''} autocomplete="off" aria-label="Número de serie ${k + 1}">`).join('') + (have.length ? `<datalist id="sl-serdl-${i}">${have.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : '');
 }
 INP.saleSer = el => { const s = S.sale; const l = s?.lines[num(el.dataset.i)]; if (!l) return; const a = serArr(l, serCount(l)); a[num(el.dataset.k)] = el.value; l.sers = a; l.serial = serJoin(a); };
 const refreshSale = () => {
@@ -3695,7 +3777,7 @@ ACT.saleStep = el => {
 };
 function initSaleSig() { const s = S.sale; const cv = s?.layer.querySelector('#sl-sig'); if (!cv || s.pad || cv.closest('.hidden') || !cv.getClientRects().length) return; s.pad = sigPad(cv); }
 INP.saleLineIn = el => { const s = S.sale; const i = num(el.dataset.i); const l = s?.lines[i]; if (!l) return; l[el.dataset.f] = el.value;
-  if (el.dataset.f === 'qty') { const box = s.layer.querySelector('#sl-sers-' + i); if (box && box.children.length !== serCount(l)) box.innerHTML = serHtml(l, i); } const cell = s.layer.querySelector('#sl-sub-' + i); if (cell) cell.textContent = money(num(l.qty) * num(l.price)); refreshSaleTotals(); };
+  if (el.dataset.f === 'qty') { const box = s.layer.querySelector('#sl-sers-' + i); if (box && box.querySelectorAll('input').length !== serCount(l)) box.innerHTML = serHtml(l, i); } const cell = s.layer.querySelector('#sl-sub-' + i); if (cell) cell.textContent = money(num(l.qty) * num(l.price)); refreshSaleTotals(); };
 INP.saleField = CHG.saleField = el => { const s = S.sale; if (!s) return; s[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; if (el.dataset.f === 'from') { s.layer.querySelector('#sl-lines').innerHTML = saleLinesHtml(); renderSaleResults(); } refreshSaleTotals(); };
 let saleLookT = 0;
 INP.saleCust = CHG.saleCust = el => { const s = S.sale; if (!s) return; s.cust[el.dataset.f] = el.value; if (el.dataset.f === 'phone') { clearTimeout(saleLookT); saleLookT = setTimeout(() => saleLookup(el.value), 450); } };
@@ -3747,12 +3829,15 @@ ACT.saleSubmit = async () => {
   busy('Registrando la venta…');
   let no;
   try { no = await nextNo('sale', 1000); } catch (e) { busy(null); toast(errMsg(e), 'err'); return; }
+  // una serie escrita distinto (minúsculas, espacios) se guarda como está anotada en el inventario
+  for (const l of lines) { const have = l.it.type === 'producto' ? l.it.serials || [] : []; if (have.length && l.serial) l.serial = String(l.serial).split(/\s*,\s*/).map(x => have.find(y => serKey(y) === serKey(x)) || x.trim()).filter(Boolean).join(', '); }
   const sid = uid(12), ref = 'V-' + no; const moves = [], done = []; let fail = null;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]; const q = r2(num(l.qty)); const mid = uid(12);
     busy(`Registrando la venta: ${i + 1} de ${lines.length}`, i / lines.length);
     const stk = deduct && isStocked(l.it);
-    try { if (stk) await applyStock(l.it.id, { [s.from]: -q }, mid); moves.push(mkMove('venta', l.it, q, { id: mid, at, from: stk ? s.from : null, ref, price: r2(num(l.price) * factor), note: [s.cust.name ? 'Cliente: ' + s.cust.name : '', back ? `Venta con fecha pasada, registrada el ${fmtDateTime(nowIso())}${deduct ? '' : ' (sin tocar el inventario)'}` : ''].filter(Boolean).join(' · ') })); done.push(l); }
+    const sold = stk && l.it.type === 'producto' ? serList(l.serial) : []; const left = sold.length && (l.it.serials || []).length ? serDel(l.it.serials, sold) : null;
+    try { if (stk) await applyStock(l.it.id, { [s.from]: -q }, mid, left && left.length !== l.it.serials.length ? { serials: left } : undefined); moves.push(mkMove('venta', l.it, q, { id: mid, at, from: stk ? s.from : null, ref, price: r2(num(l.price) * factor), note: [s.cust.name ? 'Cliente: ' + s.cust.name : '', back ? `Venta con fecha pasada, registrada el ${fmtDateTime(nowIso())}${deduct ? '' : ' (sin tocar el inventario)'}` : ''].filter(Boolean).join(' · ') })); done.push(l); }
     catch (e) { fail = { l, e }; break; }
   }
   const sigData = hp && s.pad?.dirty ? s.pad.data() : null;
@@ -3879,7 +3964,8 @@ async function voidSaleCore(sale, reason) {
   for (const [i, l] of (sale.lines || []).entries()) {
     const it = l.item && S.items.get(l.item); const q = retLeft(sale, i); if (!it || q <= 0) continue;
     const mid = `anula-${sale.id}-${i}`;
-    if (isStocked(it)) await applyStock(it.id, { [from]: q }, mid);
+    const sb = it.type === 'producto' && q >= num(l.qty) ? serList(l.serial) : [];   // la línea entera vuelve: sus series también
+    if (isStocked(it)) await applyStock(it.id, { [from]: q }, mid, sb.length ? { serials: serAdd(it.serials, sb) } : undefined);
     moves.push(mkMove('anula', it, q, { id: mid, to: isStocked(it) ? from : null, ref: sale.ref, price: r2(num(l.price) * factor), note: `Venta ${sale.ref} anulada: ${reason}` }));
   }
   await logMoves(moves);
@@ -4000,7 +4086,8 @@ ACT.retGo = async () => {
   for (const x of t.lines) {
     const it = S.items.get(x.l.item); const back = !!it && isStocked(it) && !R.bad[x.i]; const mid = uid(12);
     try {
-      if (back) await applyStock(it.id, { [from]: x.q }, mid);
+      const sb = back && it.type === 'producto' && x.q >= num(x.l.qty) ? serList(x.l.serial) : [];
+      if (back) await applyStock(it.id, { [from]: x.q }, mid, sb.length ? { serials: serAdd(it.serials, sb) } : undefined);
       if (it) moves.push(mkMove('devol', it, x.q, { id: mid, to: back ? from : null, ref, price: r2(num(x.l.price) * t.factor), note: `Devolución de ${sale.ref}${back ? '' : ' · defectuosa'}` }));
       done.push({ ...x, back });
     } catch (e) { fail = { x, e }; break; }
@@ -4936,7 +5023,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.01-60a16b';
+const APP_VERSION = '2026.12.01-b3a943';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
