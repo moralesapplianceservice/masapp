@@ -1396,10 +1396,10 @@ function invArticulos(tech) {
   <section>
     <label class="search">${IC.search}<input class="inp" id="q-inv" type="search" placeholder="Nombre, código, marca o modelo compatible" value="${esc(u.invQ)}" data-in="ui" data-k="invQ" autocomplete="off"></label>
     <div class="filters">
-      <select class="inp" id="f-type" data-ch="ui" data-k="invType" aria-label="Tipo"><option value="">Todos los tipos</option>${Object.entries(ITEM_TYPES).map(([k, v]) => `<option value="${k}" ${u.invType === k ? 'selected' : ''}>${v}s</option>`).join('')}</select>
-      <select class="inp" id="f-cat" data-ch="ui" data-k="invCat" aria-label="Categoría"><option value="">Todas las categorías</option>${allCats().map(c => `<option ${u.invCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-      <select class="inp" id="f-loc" data-ch="ui" data-k="invLoc" aria-label="Ubicación"><option value="">Cualquier ubicación</option>${L.map(l => `<option value="${esc(l.id)}" ${u.invLoc === l.id ? 'selected' : ''}>Hay en ${esc(l.name)}</option>`).join('')}</select>
-      ${!tech ? `<label class="chk"><input type="checkbox" id="f-low" data-ch="ui" data-k="invLow" ${u.invLow ? 'checked' : ''}> Bajo mínimo</label><label class="chk"><input type="checkbox" id="f-noprice" data-ch="ui" data-k="invNoPrice" ${u.invNoPrice ? 'checked' : ''}> Sin precio</label>` : ''}
+      <select class="inp" id="inv-type" data-ch="ui" data-k="invType" aria-label="Tipo"><option value="">Todos los tipos</option>${Object.entries(ITEM_TYPES).map(([k, v]) => `<option value="${k}" ${u.invType === k ? 'selected' : ''}>${v}s</option>`).join('')}</select>
+      <select class="inp" id="inv-cat" data-ch="ui" data-k="invCat" aria-label="Categoría"><option value="">Todas las categorías</option>${allCats().map(c => `<option ${u.invCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <select class="inp" id="inv-loc" data-ch="ui" data-k="invLoc" aria-label="Ubicación"><option value="">Cualquier ubicación</option>${L.map(l => `<option value="${esc(l.id)}" ${u.invLoc === l.id ? 'selected' : ''}>Hay en ${esc(l.name)}</option>`).join('')}</select>
+      ${!tech ? `<label class="chk"><input type="checkbox" id="inv-low" data-ch="ui" data-k="invLow" ${u.invLow ? 'checked' : ''}> Bajo mínimo</label><label class="chk"><input type="checkbox" id="inv-noprice" data-ch="ui" data-k="invNoPrice" ${u.invNoPrice ? 'checked' : ''}> Sin precio</label>` : ''}
     </div>
     ${!tech ? `<div class="row-wrap"><button class="btn sm" type="button" data-act="importOpen">${IC.file} Importar Excel</button><button class="btn sm" type="button" data-act="exportXlsx">Descargar Excel</button></div>` : ''}
   </section>
@@ -2278,19 +2278,21 @@ ACT.itemHist = async el => {
     box.innerHTML = list.length ? list.slice(0, 60).map(m => `<div class="mrow"><div><div class="kind k-${esc(m.k)}">${esc(MOVE_KINDS[m.k] || m.k)}</div><div class="small muted">${esc(fmtDateTime(m.at))}</div></div><div><b>${fq(m.qty)}</b> · ${m.from ? esc(locName(m.from)) : ''}${m.from && m.to ? ' → ' : ''}${m.to ? esc(locName(m.to)) : ''}${m.ref ? ' · ' + esc(m.ref) : ''}<div class="small muted">${esc(techName(m.by))}${m.note ? ' · ' + esc(m.note) : ''}</div></div></div>`).join('') : '<p class="muted small">Sin movimientos en los últimos 30 días.</p>';
   } catch (e) { box.innerHTML = `<p class="neg small">${esc(errMsg(e))}</p>`; }
 };
-function readItemForm() {
-  const g = id => ($('#' + id)?.value ?? '').trim();
+// Se lee SOLO dentro de la ventana del artículo: la página de Inventario detrás tiene sus propios filtros (tipo, categoría…)
+function readItemForm(root) {
+  const g = id => ($('#' + id, root)?.value ?? '').trim();
   return { name: g('f-name'), sku: g('f-sku'), subs: g('f-subs'), type: g('f-type') || 'pieza', cat: g('f-cat'), brand: g('f-brand'), fits: g('f-fits'), cost: r2(num(g('f-cost'))), price: r2(num(g('f-price'))), unit: g('f-unit') || 'ud', min: r2(num(g('f-min'))), vanMin: r2(num(g('f-vanmin'))), rack: g('f-rack'), shelf: g('f-shelf'), bin: g('f-bin'), barcode: g('f-barcode'), supplier: g('f-supplier'), warranty: g('f-warranty'), wphone: g('f-wphone'), notes: g('f-notes') };
 }
 ACT.saveItem = async el => {
   const id = el.dataset.id || null;
-  const f = readItemForm();
+  const root = el.closest('.layer') || topModal()?.layer; if (!root) return;
+  const f = readItemForm(root);
   if (!f.name) { toast('Escribe la descripción del artículo.', 'warn'); return; }
   if (f.sku) {
     const dup = itemsArr().find(x => x.id !== id && x.active !== false && x.sku && norm(x.sku) === norm(f.sku));
     if (dup && !(await confirmDlg('Código repetido', `<p>Ya existe <b>${esc(dup.name)}</b> con el código ${esc(f.sku)}. ¿Guardar de todos modos?</p>`, 'Guardar'))) return;
   }
-  const q0 = r2(num($('#f-qty0')?.value)); const l0 = $('#f-loc0')?.value || 'alm';
+  const q0 = r2(num($('#f-qty0', root)?.value)); const l0 = $('#f-loc0', root)?.value || 'alm';
   const ok = await run('Guardando…', async () => {
     if (id) await call(() => itemRef(id).update({ ...f, upd: nowIso() }));
     else {
@@ -4934,7 +4936,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.11.30-afb62b';
+const APP_VERSION = '2026.12.01-60a16b';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
