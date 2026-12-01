@@ -406,6 +406,10 @@ body.modal-open{overflow:hidden}
 .cnt-nav{margin-left:auto}
 .cnt-prog{margin:8px 0}
 .ca-res{margin-top:8px;max-height:52vh;overflow:auto}
+.cnt-grp-h{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.cnt-grp-h .btn{font-weight:600}
+@media (max-width:720px){.cnt-grp-h{justify-content:flex-start;max-width:calc(100vw - 56px)}}
+.lnk{background:none;border:0;padding:0;color:var(--accent,#1750C2);font:inherit;font-weight:600;cursor:pointer;text-decoration:underline}
 .ca-row{display:flex;align-items:center;gap:10px;justify-content:space-between}
 .ca-row .btn{flex:0 0 auto}
 .tbl tr.cnt-grp td{background:var(--surface-2,var(--bg));font-weight:700;font-size:13px;letter-spacing:.02em;padding-top:10px;padding-bottom:6px;color:var(--ink,inherit)}
@@ -1025,7 +1029,7 @@ const fmtDone = iso => { if (!iso) return ''; const d = new Date(iso); return `$
 // Racks especiales: con nombre (no número) y fuera de la secuencia; se crean en Ajustes o desde el conteo.
 const specialRacks = () => (cfg().specialRacks || []).map(n => String(n).trim()).filter(Boolean);
 const isNumRack = k => /^\d+$/.test(k);
-const rackName = k => { if (!k) return 'Sin rack'; if (/\d/.test(k) || k.length <= 3) return 'Rack ' + k; return specialRacks().find(n => locKey(n) === k) || k; };   // 39, C-1, A: "Rack …"; con nombre: el nombre
+const rackName = k => { if (!k) return 'Sin rack'; if (!/\p{L}{4,}/u.test(k)) return 'Rack ' + k; return specialRacks().find(n => locKey(n) === k) || k; };   // 39, C-1, CB-4, A: "Rack …"; con nombre (Pared 1, Pedidos de clientes): el nombre
 const placeLabel = (r, sh) => [r === '~' || r === '' ? 'Sin rack' : rackName(r), sh ? (sh === '~' ? 'sin tablilla' : 'Tablilla ' + sh) : ''].filter(Boolean).join(' · ');
 // ¿El artículo está en el rack/tablilla escogidos?
 const inPlace = (it, r, sh) => (!r || rackOf(it) === (r === '~' ? '' : r)) && (!r || !sh || shelfOf(it) === (sh === '~' ? '' : sh));
@@ -1476,11 +1480,14 @@ function invConteo() {
   const dn = rk ? (doneOf(rk, sh) || (sh ? doneOf(rk) : null)) : null;
   const ri = racks.indexOf(rk);
   const shown = arr.slice(0, 300);
+  // "Sin rack": cada grupo (por su ubicación de texto) se puede ubicar de una vez en un rack
+  const placing = rk === '~' && isOffice(); PLACE_GROUPS = new Map();
+  if (placing) for (const it of arr) { const k = binOf(it); if (!PLACE_GROUPS.has(k)) PLACE_GROUPS.set(k, []); PLACE_GROUPS.get(k).push(it.id); }
   let lastG = null;
   const rows = shown.map(it => { const sys = qtyAt(it, loc); const v = u.cntLocal[it.id] !== undefined ? u.cntLocal[it.id] : (entries[it.id] != null ? String(entries[it.id]) : ''); const d = v === '' ? null : r2(num(v) - sys);
       const g = byLoc ? (rackOf(it) ? placeLabel(rackOf(it), shelfOf(it) || '~') : 'Sin rack' + (binOf(it) ? ' · ' + String(it.bin).trim() : '')) : null;
-      const head = g && g !== lastG ? `<tr class="cnt-grp"><td colspan="4">${esc(g)}</td></tr>` : ''; lastG = g;
-      return `${head}<tr><td class="nm"><b>${esc(it.name)}</b><div class="small muted">${it.sku ? `<span class="mono">${esc(it.sku)}</span> · ` : ''}${esc(locTxt(it) || it.cat || '')}</div></td><td class="n">${fq(sys)}</td>
+      const head = g && g !== lastG ? `<tr class="cnt-grp"><td colspan="4"><div class="cnt-grp-h"><span>${esc(g)}</span>${placing ? `<button class="btn sm" type="button" data-act="placeGroup" data-bin="${esc(binOf(it))}">Ubicar estos (${PLACE_GROUPS.get(binOf(it))?.length || 0})</button>` : ''}</div></td></tr>` : ''; lastG = g;
+      return `${head}<tr><td class="nm"><b>${esc(it.name)}</b><div class="small muted">${it.sku ? `<span class="mono">${esc(it.sku)}</span> · ` : ''}${esc(locTxt(it) || it.cat || '')}${placing ? ` · <button class="lnk" type="button" data-act="placeOne" data-id="${esc(it.id)}">Ubicar</button>` : ''}</div></td><td class="n">${fq(sys)}</td>
       <td class="n"><input class="inp" id="cnt-${esc(it.id)}" inputmode="decimal" value="${esc(v)}" data-in="cnt" data-id="${esc(it.id)}" aria-label="Cantidad contada de ${esc(it.name)}"></td>
       <td class="n" id="cd-${esc(it.id)}">${d == null ? '<span class="muted">—</span>' : `<span class="${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${fq(d)}</span>`}</td></tr>`; }).join('');
   const numR = racks.filter(r => isNumRack(r)), spR = racks.filter(r => r !== '~' && !isNumRack(r));
@@ -1501,7 +1508,7 @@ function invConteo() {
       <div class="row-wrap cnt-nav">${rk ? `<button class="btn sm" type="button" data-act="countRackStep" data-d="-1" ${ri <= 0 ? 'disabled' : ''}>← Rack anterior</button><button class="btn sm" type="button" data-act="countRackStep" data-d="1" ${ri >= racks.length - 1 ? 'disabled' : ''}>Rack siguiente →</button>` : ''}<button class="btn sm" type="button" data-act="countSheet">${IC.print} Hoja para contar</button></div>
     </div>
     ${rk ? `<p class="cnt-prog"><b>${esc(placeLabel(rk, sh))}</b>: contados <b>${scCounted} de ${scope.length}</b>${scDiffs ? ` · <span class="neg">${scDiffs} con diferencia</span>` : ''}${dn ? ` · <span class="pos">✓ aplicado el ${esc(fmtDone(dn.at))}</span>` : ''}</p>
-    <div class="row-wrap"><button class="btn primary" type="button" data-act="countApply" data-scope="1" ${scCounted ? '' : 'disabled'}>Aplicar ${esc(placeLabel(rk, sh))} (${scCounted})</button>${rk !== '~' ? `<button class="btn" type="button" data-act="countAddHere">${IC.plus} Añadir a este rack</button>` : ''}</div>`
+    <div class="row-wrap"><button class="btn primary" type="button" data-act="countApply" data-scope="1" ${scCounted ? '' : 'disabled'}>Aplicar ${esc(placeLabel(rk, sh))} (${scCounted})</button>${rk !== '~' ? `<button class="btn" type="button" data-act="countAddHere">${IC.plus} Añadir a este rack</button>` : ''}${rk && rk !== '~' && isOffice() ? `<button class="btn" type="button" data-act="moveRack">Mover a otro rack</button>` : ''}</div>`
     : `<p class="small muted">Escoge un rack para contar en el orden en que está en el almacén. La lista ya va por rack y tablilla.</p>`}
   </section>`}
   <section class="toolbar">
@@ -2659,6 +2666,53 @@ ACT.showFill = async () => {
   try { if (moves.length) await logMoves(moves, `${ymd()}~showroom-${uid(4)}`); } catch (e) { console.warn(e); }
   busy(null);
   toast(fail ? `Se pasaron ${moves.length} de ${C.length}. ${errMsg(fail)}` : `${moves.length} enseres pasados a ${sl.name}`, fail ? 'err' : 'ok'); schedule();
+};
+/* ---------- Ubicar en un rack lo que está "Sin rack" (uno o un grupo entero, como todo "Pared 1") ---------- */
+let PLACE_GROUPS = new Map();
+function rackChoices() {
+  const ks = new Set(); for (const it of itemsArr()) { const k = rackOf(it); if (k) ks.add(k); }
+  const names = new Map(specialRacks().map(n => [locKey(n), n]));
+  for (const k of ks) if (!names.has(k)) names.set(k, k);
+  return [...names.entries()].sort((a, b) => natCmp(a[0], b[0])).map(([, n]) => n);
+}
+async function placeDlg(ids, suggest, what, o = {}) {
+  const mv = o.verb === 'Mover';
+  const res = await formDlg(mv ? 'Mover a otro rack' : 'Ubicar en un rack', `<p>${esc(what)}</p>
+    <div class="grid2"><label class="field"><span>Rack</span><input class="inp" id="pl-rack" list="pl-racks" value="${esc(suggest || '')}" placeholder="Ej.: 12, o un nombre como Pared 1" autocomplete="off" autofocus><datalist id="pl-racks">${rackChoices().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+    <label class="field"><span>Tablilla (si tiene)</span><input class="inp" id="pl-shelf" autocomplete="off"></label></div>
+    <p class="small muted">${o.note ? esc(o.note) + ' ' : ''}Si escribes un nombre en vez de un número, queda como rack especial. Puedes escoger uno de la lista o escribir uno nuevo.</p>`, `${o.verb || 'Ubicar'}${ids.length > 1 ? ' ' + ids.length : ''}`, layer => {
+      const r = $('#pl-rack', layer).value.trim(); if (!r) { toast('Escribe el rack.', 'warn'); return false; }
+      return { r, sh: $('#pl-shelf', layer).value.trim() };
+    });
+  if (!res || !guard()) return;
+  const k = locKey(res.r); const canon = specialRacks().find(n => locKey(n) === k);
+  const rackVal = isNumRack(k) ? k : (canon || res.r); const shVal = res.sh ? locKey(res.sh) : null;
+  if (o.from && k === o.from && shVal == null) { toast('Ya están en ese rack.', 'warn'); return; }
+  if (!isNumRack(k) && !canon) { try { await saveCfg({ specialRacks: [...specialRacks(), res.r] }); } catch (e) { console.warn(e); } }
+  let done = 0, fail = null;
+  for (let i = 0; i < ids.length; i += 8) {
+    busy(`${mv ? 'Moviendo' : 'Ubicando'} ${Math.min(i + 8, ids.length)} de ${ids.length}…`, i / ids.length);
+    const part = ids.slice(i, i + 8).filter(id => S.items.has(id));
+    try { await Promise.all(part.map(id => call(() => itemRef(id).update({ rack: rackVal, ...(shVal != null ? { shelf: shVal } : {}), ...(o.clearBin ? { bin: '' } : {}), upd: nowIso() })))); done += part.length; }
+    catch (e) { fail = e; break; }
+  }
+  busy(null);
+  toast(fail ? `Se ${mv ? 'movieron' : 'ubicaron'} ${done} de ${ids.length}. ${errMsg(fail)}` : `${done === 1 ? '1 artículo ' + (mv ? 'movido' : 'ubicado') : done + ' artículos ' + (mv ? 'movidos' : 'ubicados')} a ${placeLabel(k, shVal || '')}`, fail ? 'err' : 'ok');
+  if (o.follow && done) { S.ui.countRack = k; S.ui.countShelf = shVal || ''; }
+  schedule();
+}
+ACT.placeGroup = el => {
+  const bin = el.dataset.bin || ''; const ids = PLACE_GROUPS.get(bin) || []; if (!ids.length) return;
+  const it0 = S.items.get(ids[0]); const raw = bin ? String(it0?.bin || '').trim() : '';
+  placeDlg(ids, raw.replace(/^rack\s+/i, ''), bin ? `${ids.length} artículos que el inventario tenía en "${raw}".` : `${ids.length} artículos sin rack ni ubicación.`, { clearBin: true });
+};
+ACT.placeOne = el => { const it = S.items.get(el.dataset.id); if (!it) return; placeDlg([it.id], String(it.bin || '').trim().replace(/^rack\s+/i, ''), `${it.sku ? it.sku + ' · ' : ''}${it.name}`, { clearBin: true }); };
+// Mover todo un rack (o una tablilla) a otro: para corregir un error o juntar dos nombres del mismo sitio (P1 y Pared 1)
+ACT.moveRack = () => {
+  const rk = S.ui.countRack, sh = rk ? S.ui.countShelf : ''; if (!rk || rk === '~') return;
+  const ids = itemsArr().filter(it => inPlace(it, rk, sh)).map(it => it.id);
+  if (!ids.length) { toast(`No hay artículos en ${placeLabel(rk, sh)}.`, 'warn'); return; }
+  placeDlg(ids, '', `${ids.length === 1 ? '1 artículo' : ids.length + ' artículos'} de ${placeLabel(rk, sh)}.`, { verb: 'Mover', follow: true, from: rk, note: 'Si dejas la tablilla en blanco, cada artículo conserva la suya.' });
 };
 ACT.countRackStep = el => {
   const all = itemsArr().filter(it => isStocked(it) && it.active !== false); const set = new Set(all.map(rackOf));
@@ -4880,7 +4934,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.11.30-4398b3';
+const APP_VERSION = '2026.11.30-afb62b';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
