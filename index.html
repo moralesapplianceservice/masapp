@@ -422,6 +422,9 @@ body.modal-open{overflow:hidden}
 .pos-disc{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end}
 .pos-disc .field{width:120px}
 .pos-disc .inp{min-height:44px;font-size:18px}
+.pos-chg{display:flex;flex-direction:column;gap:4px}
+.pos-chg-f{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-end}
+.pos-chg .pl-price .inp{width:110px;min-height:44px;font-size:18px}
 .print-pref{padding:10px 12px;gap:8px}
 .print-pref .row-wrap{gap:8px 12px;align-items:center}
 .pos-back[hidden]{display:none}
@@ -3461,8 +3464,7 @@ async function saleInvoicePdf(s, sig) {
   if (rt) P.text(`Factura original ${s.ofRef}${s.reason ? ' · ' + s.reason : ''}`, { gap: 8 });
   if (c.name || c.phone) { P.label('Cliente'); P.text(c.name || '', { size: 10.5, bold: true, gap: 1 }); P.text([fmtPhone(c.phone), c.email].filter(Boolean).join(' · '), { gap: 1 }); P.text([c.addr, c.mun].filter(Boolean).join(', '), { gap: 8 }); }
   P.table(PDF_COLS, (s.lines || []).map(l => ({ cells: [fq(l.qty), l.sku || '', l.name + (l.serial ? ` · Serie ${l.serial}` : ''), money(l.price), money(num(l.qty) * num(l.price))] })));
-  const gross = s.gross != null ? s.gross : r2(num(s.sub) + num(s.disc));
-  P.totals([['Subtotal', money(Math.abs(gross))], ...(num(s.disc) ? [[`Descuento${s.discPct ? ` (${fq(s.discPct)}%)` : ''}`, '-' + money(s.disc)]] : []), ...ivuRows(Math.abs(num(s.sub)), Math.abs(num(s.ivu)), s.ivuSt != null ? { ivuSt: Math.abs(s.ivuSt), ivuMu: Math.abs(s.ivuMu) } : null).map(([k, v]) => [k, money(v)]), [rt ? 'Total devuelto' : 'Total', money(Math.abs(num(s.total))), true]]);
+  P.totals([...saleTotRows(s, { minus: '-' }), [rt ? 'Total devuelto' : 'Total', money(Math.abs(num(s.total))), true]]);
   P.text(`${rt ? 'Devuelto en' : 'Forma de pago'}: ${s.pay?.method || ''}${s.pay?.ref ? ' · Ref. ' + s.pay.ref : ''}${s.pay?.received ? ` · Recibido ${money(s.pay.received)} · Cambio ${money(s.pay.change || 0)}` : ''}`, { gap: 8 });
   const w = rt ? [] : (s.lines || []).filter(l => l.warranty || l.wphone);
   if (w.length) { P.label('Garantía'); w.forEach(l => P.text(`${l.name}${l.serial ? ' (serie ' + l.serial + ')' : ''}: ${l.warranty || 'según el fabricante'}${l.wphone ? `. Para servicio de garantía llame al ${l.wphone}${l.brand ? ' (' + l.brand + ')' : ''}` : ''}.`, { gap: 3 })); P.y += 5; }
@@ -3522,12 +3524,27 @@ function sigPad(cv) {
 const saleLine = it => ({ item: it.id, qty: '1', price: fq(num(it.price)), serial: '' });
 // Descuento de la venta: en dólares o en por ciento, antes del IVU.
 const saleDiscOf = (s, gross) => s.discMode === '%' ? r2(gross * Math.min(100, Math.max(0, num(s.disc))) / 100) : Math.min(gross, Math.max(0, r2(num(s.disc))));
-const saleCalc = s => { const gross = r2(sum(s.lines || [], l => num(l.qty) * num(l.price))); const disc = saleDiscOf(s, gross); const sub = r2(gross - disc); const ip = s.ivuOn ? ivuParts(sub) : { st: 0, mu: 0, total: 0 }; return { gross, disc, sub, ivu: ip.total, ivuSt: ip.st, ivuMu: ip.mu, total: r2(sub + ip.total) }; };
+// Materiales (las líneas, menos el descuento) + labor del técnico + entrega del equipo; el IVU va sobre todo, como en las facturas de servicio.
+const saleCalc = s => { const gross = r2(sum(s.lines || [], l => num(l.qty) * num(l.price))); const disc = saleDiscOf(s, gross); const mat = r2(gross - disc); const labor = r2(Math.max(0, num(s.labor))), deliv = r2(Math.max(0, num(s.deliv))); const sub = r2(mat + labor + deliv); const ip = s.ivuOn ? ivuParts(sub) : { st: 0, mu: 0, total: 0 }; return { gross, disc, mat, labor, deliv, sub, ivu: ip.total, ivuSt: ip.st, ivuMu: ip.mu, total: r2(sub + ip.total) }; };
+// Lo que fue de los artículos (sin labor ni entrega), para repartir el descuento entre las líneas.
+const saleMat = x => x.mat != null ? num(x.mat) : r2(num(x.sub) - num(x.labor) - num(x.deliv));
+// Renglones de los totales de una venta (sin el total). Sin labor ni entrega: como siempre. Con ellas: desglosado como la factura de papel.
+function saleTotRows(x, o = {}) {
+  const fm = v => o.signed ? moneyS(v) : money(Math.abs(num(v))); const minus = o.minus || '−';
+  const lab = num(x.labor), del = num(x.deliv), ex = !!(lab || del);
+  const rows = [[ex ? 'Total en materiales' : 'Subtotal', fm(saleGross(x))]];
+  if (num(x.disc)) rows.push([`Descuento${x.discPct ? ` (${fq(x.discPct)}%)` : ''}`, minus + money(x.disc)]);
+  if (lab) rows.push(['Labor del técnico', fm(lab)]);
+  if (del) rows.push(['Entrega del equipo', fm(del)]);
+  if (ex) rows.push(['Subtotal', fm(x.sub)]);
+  const iv = o.signed ? ivuRows(num(x.sub), num(x.ivu), x.ivuSt != null ? x : null) : ivuRows(Math.abs(num(x.sub)), Math.abs(num(x.ivu)), x.ivuSt != null ? { ivuSt: Math.abs(x.ivuSt), ivuMu: Math.abs(x.ivuMu) } : null);
+  return rows.concat(iv.map(([k, v]) => [k, fm(v)]));
+}
 const moneyS = n => num(n) < 0 ? '−' + money(-num(n)) : money(n);
 ACT.newSale = () => openSale();
 function openSale(preset = {}) {
   if (!guard()) return;
-  S.sale = { from: 'alm', lines: [], cust: { name: '', phone: '', email: '', addr: '', mun: '' }, pay: 'Efectivo', payRef: '', recv: '', ivuOn: true, note: '', q: '', custMore: false, footOn: true, when: '', whenT: '12:00', whenOpen: false, whenStock: null, paperNo: '', noteOpen: false, resOpen: false, step: 'cart', disc: '', discMode: '$', discOpen: false };
+  S.sale = { from: 'alm', lines: [], cust: { name: '', phone: '', email: '', addr: '', mun: '' }, pay: 'Efectivo', payRef: '', recv: '', ivuOn: true, note: '', q: '', custMore: false, footOn: true, when: '', whenT: '12:00', whenOpen: false, whenStock: null, paperNo: '', noteOpen: false, resOpen: false, step: 'cart', disc: '', discMode: '$', discOpen: false, labor: '', deliv: '', chgOpen: false };
   if (preset.item) S.sale.lines.push(saleLine(preset.item));
   if (preset.cust) for (const k of Object.keys(S.sale.cust)) if (preset.cust[k]) S.sale.cust[k] = preset.cust[k];
   const s = S.sale;
@@ -3568,6 +3585,7 @@ function saleBody() {
       <div class="pos-pay-sum" id="sl-paysum">${salePaySumHtml()}</div>
       ${canBackdate() ? `<div id="sl-whenbox">${saleWhenHtml()}</div>` : ''}
       <div id="sl-paybox">${salePayHtml()}</div>
+      <div id="sl-chgbox">${saleChgHtml()}</div>
       <div id="sl-discbox">${saleDiscHtml()}</div>
       <div id="sl-notebox">${saleNoteHtml()}</div>
       <div id="sl-footbox">${footChkHtml('sl-foot', 'data-ch="saleField" data-f="footOn"', S.sale.footOn)}</div>
@@ -3616,7 +3634,17 @@ function saleLinesHtml() {
     </div>`;
   }).join('');
 }
-const saleTotalsHtml = () => { const t = saleCalc(S.sale); return `<div class="totals"><span>Subtotal</span><span>${money(t.gross)}</span>${t.disc ? `<span>Descuento${S.sale.discMode === '%' ? ` (${esc(fq(num(S.sale.disc)))}%)` : ''}</span><span>−${money(t.disc)}</span>` : ''}${ivuRowsHtml(t.sub, t.ivu, t)}<span class="grand">Total</span><span class="grand">${money(t.total)}</span></div>`; };
+const saleTotalsHtml = () => { const s = S.sale; const t = saleCalc(s); return `<div class="totals">${saleTotRows({ ...t, discPct: t.disc && s.discMode === '%' ? num(s.disc) : null }).map(([k, v]) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}<span class="grand">Total</span><span class="grand">${money(t.total)}</span></div>`; };
+// Labor del técnico y entrega del equipo (opcionales): salen aparte en la factura, como en la de papel.
+function saleChgHtml() {
+  const s = S.sale;
+  if (!s.chgOpen && !num(s.labor) && !num(s.deliv)) return `<button class="btn pos-more" type="button" data-act="saleChgOpen">${IC.plus} Labor y entrega</button>`;
+  const f = (k, lbl) => `<label class="field"><span>${lbl}</span><span class="pl-price"><span class="muted">$</span><input class="inp" id="sl-${k}" inputmode="decimal" placeholder="0.00" value="${esc(s[k])}" data-in="saleChg" data-f="${k}" aria-label="${lbl}"></span></label>`;
+  return `<div class="pos-chg"><div class="pos-chg-f">${f('labor', 'Labor del técnico')}${f('deliv', 'Entrega del equipo')}<button class="chip" type="button" data-act="saleChgClear">Quitar</button></div><p class="small muted">Salen aparte en la factura, debajo del total en materiales. Llevan IVU como el resto.</p></div>`;
+}
+ACT.saleChgOpen = () => { const s = S.sale; if (!s) return; s.chgOpen = true; s.layer.querySelector('#sl-chgbox').innerHTML = saleChgHtml(); s.layer.querySelector('#sl-labor')?.focus(); };
+ACT.saleChgClear = () => { const s = S.sale; if (!s) return; s.labor = ''; s.deliv = ''; s.chgOpen = false; s.layer.querySelector('#sl-chgbox').innerHTML = saleChgHtml(); refreshSaleTotals(); };
+INP.saleChg = el => { const s = S.sale; if (!s) return; s[el.dataset.f] = el.value; refreshSaleTotals(); };
 function saleDiscHtml() {
   const s = S.sale;
   if (!s.discOpen && !num(s.disc)) return `<button class="btn pos-more" type="button" data-act="saleDiscOpen">${IC.plus} Descuento</button>`;
@@ -3825,7 +3853,7 @@ ACT.saleSubmit = async () => {
   }
   const short = deduct ? lines.filter(l => isStocked(l.it) && qtyAt(l.it, s.from) < r2(num(l.qty))) : [];
   if (short.length && !(await confirmDlg('Existencia insuficiente', `<p>El sistema no tiene suficiente en ${esc(locName(s.from))} de: ${short.map(x => '<b>' + esc(x.it.name) + '</b>').join(', ')}.</p><p class="small muted">Si de verdad lo tienes, continúa y corrígelo luego con un conteo.</p>`, 'Continuar'))) return;
-  const T0 = saleCalc(s); const factor = T0.gross ? T0.sub / T0.gross : 1;
+  const T0 = saleCalc(s); const factor = T0.gross ? T0.mat / T0.gross : 1;
   busy('Registrando la venta…');
   let no;
   try { no = await nextNo('sale', 1000); } catch (e) { busy(null); toast(errMsg(e), 'err'); return; }
@@ -3841,7 +3869,7 @@ ACT.saleSubmit = async () => {
     catch (e) { fail = { l, e }; break; }
   }
   const sigData = hp && s.pad?.dirty ? s.pad.data() : null;
-  const sale = { id: sid, no, ref, at, by: S.profile, foot: s.footOn === false ? '' : footSale(), cust: { ...s.cust }, ph: ph10(digits(s.cust.phone)), from: s.from, ivuOn: s.ivuOn, pay: { method: s.pay, ref: cash ? '' : s.payRef.trim(), ...(recv ? { received: recv } : {}) }, disc: T0.disc, ...(T0.disc && s.discMode === '%' ? { discPct: num(s.disc) } : {}), note: s.note.trim(), sig: !!sigData,
+  const sale = { id: sid, no, ref, at, by: S.profile, foot: s.footOn === false ? '' : footSale(), cust: { ...s.cust }, ph: ph10(digits(s.cust.phone)), from: s.from, ivuOn: s.ivuOn, pay: { method: s.pay, ref: cash ? '' : s.payRef.trim(), ...(recv ? { received: recv } : {}) }, disc: T0.disc, ...(T0.disc && s.discMode === '%' ? { discPct: num(s.disc) } : {}), labor: T0.labor, deliv: T0.deliv, note: s.note.trim(), sig: !!sigData,
     lines: done.map(l => { const mf = mfrFor(l.it.brand); const prod = l.it.type === 'producto'; return { item: l.it.id, sku: l.it.sku || '', name: l.it.name, type: l.it.type, brand: l.it.brand || '', qty: r2(num(l.qty)), price: r2(num(l.price)), serial: (l.serial || '').trim(), warranty: prod ? (l.it.warranty || mf?.terms || '') : '', wphone: prod ? (l.it.wphone || mf?.phone || '') : '' }; }) };
   Object.assign(sale, saleCalc(sale));
   if (back) { sale.back = true; sale.rec = nowIso(); if (!deduct) sale.noStock = true; if (s.paperNo.trim()) sale.paperNo = s.paperNo.trim(); }
@@ -3870,7 +3898,7 @@ function saleSummary(x) {
   const b = biz(); const r = isRet(x);
   return [`${b.name} — ${r ? `Devolución ${x.ref} (factura ${x.ofRef})` : `Factura ${x.ref}`}`, fmtDateTime(x.at), backTxt(x), x.cust?.name ? `Cliente: ${x.cust.name}` : '',
     ...(x.lines || []).map(l => `• ${fq(l.qty)} × ${l.name}${l.serial ? ' (serie ' + l.serial + ')' : ''}: ${money(num(l.qty) * num(l.price))}`),
-    `Subtotal: ${money(Math.abs(saleGross(x)))}`, num(x.disc) ? `Descuento: −${money(x.disc)}` : '', ...ivuRows(Math.abs(num(x.sub)), Math.abs(num(x.ivu)), x.ivuSt != null ? { ivuSt: Math.abs(x.ivuSt), ivuMu: Math.abs(x.ivuMu) } : null).map(([k, v]) => `${k}: ${money(v)}`),
+    ...saleTotRows(x).map(([k, v]) => `${k}: ${v}`),
     r ? `Total devuelto: ${money(-num(x.total))}` : `Total: ${money(x.total)}`, `${r ? 'Devuelto en' : 'Pago'}: ${x.pay?.method || ''}`,
     ...(r ? [] : (x.lines || []).filter(l => l.warranty).map(l => `Garantía ${l.name}: ${l.warranty}${l.wphone ? ' · Tel. ' + l.wphone : ''}`)), x.foot ?? footSale()].filter(Boolean).join('\n');
 }
@@ -3890,7 +3918,7 @@ function openSaleDetail(sale, sigData, fresh) {
     ${vd ? `<div class="banner warn"><b>Venta anulada</b> el ${esc(fmtDateTime(sale.void.at))}${sale.void.by ? ' por ' + esc(techName(sale.void.by)) : ''} · ${esc(sale.void.reason || '')}. No cuenta en las ventas, el cuadre, el IVU ni los reportes, y lo vendido volvió al inventario.</div>` : ''}
     ${r ? `<div class="banner info">Devolución de la factura <b>${esc(sale.ofRef)}</b>${sale.reason ? ' · ' + esc(sale.reason) : ''}</div>` : ''}
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Artículo</th><th class="n">Cant.</th><th class="n">Precio</th><th class="n">Total</th></tr></thead><tbody>${(sale.lines || []).map((l, i) => `<tr><td class="nm"><b>${esc(l.name)}</b>${l.serial ? `<div class="small muted">Serie ${esc(l.serial)}</div>` : ''}${!r && l.warranty ? `<div class="small muted">Garantía: ${esc(l.warranty)}${l.wphone ? ' · Tel. ' + esc(l.wphone) : ''}</div>` : ''}${!r && num(sale.ret?.[i]) ? `<div class="small neg">Devuelto: ${fq(sale.ret[i])}</div>` : ''}${r ? `<div class="small muted">${l.back ? 'Volvió a ' + esc(locName(sale.from)) : 'No vuelve al inventario (defectuosa)'}</div>` : ''}</td><td class="n">${fq(l.qty)}</td><td class="n">${money(l.price)}</td><td class="n">${money(num(l.qty) * num(l.price))}</td></tr>`).join('')}</tbody></table></div>
-    <div class="totals" style="margin-left:auto"><span>Subtotal</span><span>${moneyS(saleGross(sale))}</span>${num(sale.disc) ? `<span>Descuento${sale.discPct ? ` (${esc(fq(sale.discPct))}%)` : ''}</span><span>−${money(sale.disc)}</span>` : ''}${ivuRowsHtml(sale.sub, sale.ivu, sale, moneyS)}<span class="grand">${r ? 'Devuelto' : 'Total'}</span><span class="grand">${money(Math.abs(num(sale.total)))}</span></div>
+    <div class="totals" style="margin-left:auto">${saleTotRows(sale, { signed: true }).map(([k, v]) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}<span class="grand">${r ? 'Devuelto' : 'Total'}</span><span class="grand">${money(Math.abs(num(sale.total)))}</span></div>
     <p class="small">${r ? 'Devuelto en' : 'Pago'}: <b>${esc(sale.pay?.method || '')}</b>${sale.pay?.ref ? ' · Ref. ' + esc(sale.pay.ref) : ''}${sale.pay?.received ? ` · Recibido ${money(sale.pay.received)} · <b>Cambio ${money(sale.pay.change || 0)}</b>` : ''}</p>
     ${rets.length ? `<p class="small">Devoluciones: ${rets.map(x => `<b>${esc(x)}</b>`).join(', ')}</p>` : ''}
     <section class="card print-pref"><div class="row-wrap"><span class="small"><b>Imprimir en este equipo:</b></span><div class="chips" role="group" aria-label="Papel">${[['80mm', 'Recibo 80 mm'], ['carta', 'Carta']].map(([k, l]) => `<button class="chip" type="button" data-act="printPaper" data-p="${k}" aria-pressed="${paper === k}">${l}</button>`).join('')}</div>
@@ -3925,7 +3953,7 @@ function receiptDoc(x, sig, paper) {
   const ln = (x.lines || []).map(l => t80
     ? `<div class="l"><div>${fq(l.qty)} × ${esc(l.name)}</div><div class="r">${l.sku ? `<span class="sku">${esc(l.sku)}</span>` : '<span></span>'}<span>${money(num(l.qty) * num(l.price))}</span></div>${l.serial ? `<div class="sm">Serie ${esc(l.serial)}</div>` : ''}${r && !l.back ? '<div class="sm">Defectuosa: no vuelve al inventario</div>' : ''}</div>`
     : `<tr><td class="n">${fq(l.qty)}</td><td class="mono">${esc(l.sku || '')}</td><td>${esc(l.name)}${l.serial ? `<div class="sm">Serie ${esc(l.serial)}</div>` : ''}${r && !l.back ? '<div class="sm">Defectuosa: no vuelve al inventario</div>' : ''}</td><td class="n">${money(l.price)}</td><td class="n">${money(num(l.qty) * num(l.price))}</td></tr>`).join('');
-  const tot = [['Subtotal', money(Math.abs(saleGross(x)))], ...(num(x.disc) ? [[`Descuento${x.discPct ? ` (${fq(x.discPct)}%)` : ''}`, '−' + money(x.disc)]] : []), ...ivuRows(Math.abs(num(x.sub)), Math.abs(num(x.ivu)), x.ivuSt != null ? { ivuSt: Math.abs(x.ivuSt), ivuMu: Math.abs(x.ivuMu) } : null).map(([k, v]) => [k, money(v)])];
+  const tot = saleTotRows(x);
   const pay = `${r ? 'Devuelto en' : 'Pago'}: ${esc(x.pay?.method || '')}${x.pay?.ref ? ' · Ref. ' + esc(x.pay.ref) : ''}${x.pay?.received ? `<br>Recibido ${money(x.pay.received)} · Cambio ${money(x.pay.change || 0)}` : ''}`;
   const war = r ? [] : (x.lines || []).filter(l => l.warranty || l.wphone).map(l => `${esc(l.name)}${l.serial ? ' (serie ' + esc(l.serial) + ')' : ''}: ${esc(l.warranty || 'según el fabricante')}${l.wphone ? `. Servicio de garantía: ${esc(l.wphone)}${l.brand ? ' (' + esc(l.brand) + ')' : ''}` : ''}.`);
   const title = r ? 'DEVOLUCIÓN' : 'FACTURA';
@@ -3960,7 +3988,7 @@ function receiptDoc(x, sig, paper) {
    lo vendido vuelve al inventario y el análisis lo resta. */
 // Devuelve lo vendido al inventario, lo resta del análisis y marca la venta como anulada.
 async function voidSaleCore(sale, reason) {
-  const at = nowIso(), from = sale.from || 'alm'; const g = saleGross(sale); const factor = g ? num(sale.sub) / g : 1; const moves = [];
+  const at = nowIso(), from = sale.from || 'alm'; const g = saleGross(sale); const factor = g ? saleMat(sale) / g : 1; const moves = [];
   for (const [i, l] of (sale.lines || []).entries()) {
     const it = l.item && S.items.get(l.item); const q = retLeft(sale, i); if (!it || q <= 0) continue;
     const mid = `anula-${sale.id}-${i}`;
@@ -4063,7 +4091,7 @@ ACT.retOpen = () => {
 const retMethodsHtml = () => PAY_METHODS.slice(0, 5).map(p => `<button class="pay-btn" type="button" data-act="retMethod" data-p="${esc(p)}" aria-pressed="${S.ret.method === p}">${esc(p === 'Crédito / factura' ? 'Crédito a la cuenta' : p)}</button>`).join('');
 // Lo devuelto se calcula con el precio que pagó (con su descuento) y su IVU.
 function retCalc(R) {
-  const sale = R.sale; const g = saleGross(sale); const factor = g ? num(sale.sub) / g : 1;
+  const sale = R.sale; const g = saleGross(sale); const factor = g ? saleMat(sale) / g : 1;
   const lines = (sale.lines || []).map((l, i) => ({ l, i, q: Math.min(retLeft(sale, i), r2(num(R.q[i]))) })).filter(x => x.q > 0);
   const sub = r2(sum(lines, x => x.q * num(x.l.price) * factor)); const ip = sale.ivuOn ? ivuParts(sub) : { st: 0, mu: 0, total: 0 };
   return { lines, factor, sub, ivu: ip.total, ivuSt: ip.st, ivuMu: ip.mu, total: r2(sub + ip.total) };
@@ -4712,7 +4740,7 @@ function archInRange(a, b) {
   return out;
 }
 const archAmtNum = x => typeof x.amt === 'number' ? x.amt : 0;
-const saleParts = x => { const g = x.gross != null ? num(x.gross) : r2(num(x.sub) + num(x.disc)); const f = g ? num(x.sub) / g : 1; let eq = 0, pz = 0; for (const l of x.lines || []) { const v = num(l.qty) * num(l.price) * f * (isRet(x) ? -1 : 1); if (l.type === 'producto') eq += v; else pz += v; } return { eq: r2(eq), pz: r2(pz) }; };
+const saleParts = x => { const g = x.gross != null ? num(x.gross) : r2(num(x.sub) + num(x.disc)); const f = g ? saleMat(x) / g : 1; let eq = 0, pz = 0; for (const l of x.lines || []) { const v = num(l.qty) * num(l.price) * f * (isRet(x) ? -1 : 1); if (l.type === 'producto') eq += v; else pz += v; } return { eq: r2(eq), pz: r2(pz) }; };
 function repAgg(D, a, b) {
   const inR = day => day >= a && day <= b;
   const sv = D.orders.filter(o => o.status === 'completada' && inR(dayOfIso(o.closedAt))).map(o => ({ o, t: orderTotals(o), day: dayOfIso(o.closedAt), tech: o.tech ? techName(o.tech) : 'Sin técnico' }));
@@ -4720,6 +4748,7 @@ function repAgg(D, a, b) {
   const arch = archInRange(a, b);
   const A = { sv, sales, arch, svN: sv.length + arch.length, svTot: r2(sum(sv, x => x.t.total) + sum(arch, archAmtNum)), moTot: r2(sum(sales, x => num(x.total))), moN: sales.filter(x => !isRet(x)).length, ret: r2(-sum(sales.filter(isRet), x => num(x.total))), eq: 0, pz: 0, byMonth: {}, byTech: {}, ivu: {} };
   for (const x of sales) { const p = saleParts(x); A.eq = r2(A.eq + p.eq); A.pz = r2(A.pz + p.pz); }
+  A.lab = r2(sum(sales, x => num(x.labor) + num(x.deliv)));   // labor del técnico y entrega cobradas en el mostrador
   A.total = r2(A.svTot + A.moTot);
   const mo = (k, f) => { const r = (A.byMonth[k] ||= { sv: 0, mo: 0, svN: 0 }); f(r); };
   sv.forEach(x => mo(x.day.slice(0, 7), r => { r.sv = r2(r.sv + x.t.total); r.svN++; }));
@@ -4749,6 +4778,7 @@ function repAgg(D, a, b) {
   }
   const lab = r2(sum(sv, x => num(x.t.visit) + num(x.t.labor) - num(x.o.charges?.discount)));
   if (lab) G['Mano de obra y visitas'] = { rev: lab, cost: 0 };
+  if (A.lab) G['Labor y entrega en mostrador'] = { rev: A.lab, cost: 0 };
   A.gan = G; A.noCost = noCost.size;
   return A;
 }
@@ -4804,7 +4834,7 @@ function vReportes() {
     ${repTile('Mostrador', `${fmtN(c.moN)} ventas · ${money(c.moTot)}`, chgTxt(c.moTot, p.moTot, R.plabel))}
     ${repTile('Promedio por servicio', money(tickC), chgTxt(tickC, tickP, R.plabel))}
   </section>
-  <p class="small muted">Con IVU, como se cobró. Mostrador: piezas ${money(c.pz)} · equipos ${money(c.eq)}${c.ret ? ` · devoluciones −${money(c.ret)}` : ''}.${archN ? ` Incluye ${fmtN(archN)} servicios del registro anterior a la app.` : ''}</p>
+  <p class="small muted">Con IVU, como se cobró. Mostrador: piezas ${money(c.pz)} · equipos ${money(c.eq)}${c.lab ? ` · labor y entrega ${money(c.lab)}` : ''}${c.ret ? ` · devoluciones −${money(c.ret)}` : ''}.${archN ? ` Incluye ${fmtN(archN)} servicios del registro anterior a la app.` : ''}</p>
   ${months.length > 1 ? `<section class="card"><h3>Por mes</h3>${repChart(rows)}
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Mes</th><th class="n">Servicios</th><th class="n">Cobrado en servicios</th><th class="n">Mostrador</th><th class="n">Total</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.label)}</td><td class="n">${fmtN(r.svN)}</td><td class="n">${money(r.sv)}</td><td class="n">${money(r.mo)}</td><td class="n"><b>${money(r.sv + r.mo)}</b></td></tr>`).join('')}</tbody></table></div></section>` : ''}
   <section class="card"><h3>Por técnico</h3>${techs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Técnico</th><th class="n">Servicios</th><th class="n">Cobrado</th><th class="n">Promedio</th><th class="n">Tiempo en el lugar</th><th class="n">Regresos en 30 días</th></tr></thead><tbody>${techs.map(([n, r]) => { const mi = r.mins.length ? Math.round(sum(r.mins, x => x) / r.mins.length) : null; return `<tr><td><b>${esc(n)}</b>${r.reg ? `<div class="small muted">${fmtN(r.reg)} del registro</div>` : ''}</td><td class="n">${fmtN(r.n)}</td><td class="n">${money(r.tot)}</td><td class="n">${money(r.n ? r.tot / r.n : 0)}</td><td class="n">${mi == null ? '—' : mi >= 60 ? `${Math.floor(mi / 60)} h ${mi % 60} min` : `${mi} min`}</td><td class="n">${r.n - r.reg ? `${fmtN(r.back)} (${Math.round(r.back / (r.n - r.reg) * 100)}%)` : '—'}</td></tr>`; }).join('')}</tbody></table></div><p class="small muted">Tiempo en el lugar: de "en el lugar" a "completada". Regreso: otra llamada del mismo teléfono dentro de 30 días.</p>` : emptyMsg('No hay servicios completados en este periodo.')}</section>
@@ -4877,11 +4907,11 @@ ACT.repXlsx = async () => {
     busy('Preparando el Excel…');
     const X = await loadXLSX(); const wb = X.utils.book_new(); const R = C.R, c = C.cur, p = C.prev;
     const sheet = (name, aoa, widths) => { const ws = X.utils.aoa_to_sheet(aoa); if (widths) ws['!cols'] = widths.map(w => ({ wch: w })); X.utils.book_append_sheet(wb, ws, name); };
-    sheet('Resumen', [[`Reportes · ${biz().name || ''}`], [`Periodo: ${R.from} a ${R.to}`, `Comparado con: ${R.pf} a ${R.pt}`], [], ['', 'Periodo', 'Anterior'], ['Total cobrado (con IVU)', c.total, p.total], ['Servicios (cantidad)', c.svN, p.svN], ['Servicios (cobrado)', c.svTot, p.svTot], ['Ventas de mostrador (cantidad)', c.moN, p.moN], ['Mostrador (cobrado, neto de devoluciones)', c.moTot, p.moTot], ['Devoluciones', c.ret, p.ret], ['Mostrador: piezas (sin IVU)', c.pz, p.pz], ['Mostrador: equipos (sin IVU)', c.eq, p.eq]], [42, 16, 16]);
+    sheet('Resumen', [[`Reportes · ${biz().name || ''}`], [`Periodo: ${R.from} a ${R.to}`, `Comparado con: ${R.pf} a ${R.pt}`], [], ['', 'Periodo', 'Anterior'], ['Total cobrado (con IVU)', c.total, p.total], ['Servicios (cantidad)', c.svN, p.svN], ['Servicios (cobrado)', c.svTot, p.svTot], ['Ventas de mostrador (cantidad)', c.moN, p.moN], ['Mostrador (cobrado, neto de devoluciones)', c.moTot, p.moTot], ['Devoluciones', c.ret, p.ret], ['Mostrador: piezas (sin IVU)', c.pz, p.pz], ['Mostrador: equipos (sin IVU)', c.eq, p.eq], ['Mostrador: labor y entrega (sin IVU)', c.lab, p.lab]], [42, 16, 16]);
     sheet('Por mes', [['Mes', 'Servicios', 'Cobrado en servicios', 'Mostrador', 'Total'], ...repMonths(R.from, R.to).map(k => { const r = c.byMonth[k] || { sv: 0, mo: 0, svN: 0 }; return [k, r.svN, r.sv, r.mo, r2(r.sv + r.mo)]; })], [10, 12, 20, 14, 14]);
     sheet('Técnicos', [['Técnico', 'Servicios', 'Del registro', 'Cobrado', 'Promedio', 'Minutos promedio en el lugar', 'Regresos en 30 días'], ...Object.entries(c.byTech).map(([n, r]) => [n, r.n, r.reg, r.tot, r.n ? r2(r.tot / r.n) : 0, r.mins.length ? Math.round(sum(r.mins, x => x) / r.mins.length) : '', r.back])], [18, 10, 12, 14, 12, 26, 18]);
     sheet('Servicios', [['Fecha', 'Orden', 'Cliente', 'Teléfono', 'Municipio', 'Técnico', 'Equipo', 'Marca', 'Subtotal', 'IVU estatal', 'IVU municipal', 'Total', 'Forma de pago', 'Estado del cobro'], ...c.sv.map(x => [x.day, x.o.no, x.o.cust?.name || '', x.o.ph || '', x.o.cust?.mun || '', x.tech, x.o.appl?.type || '', x.o.appl?.brand || '', x.t.sub, x.t.ivuSt, x.t.ivuMu, x.t.total, x.o.pay?.method || '', PAY_STATUS[x.o.pay?.status] || ''])], [11, 8, 24, 12, 12, 12, 14, 12, 10, 10, 12, 10, 16, 18]);
-    sheet('Mostrador', [['Fecha', 'Factura', 'Tipo', 'Cliente', 'Subtotal', 'Descuento', 'IVU estatal', 'IVU municipal', 'Total', 'Forma de pago'], ...c.sales.map(x => { const iv = ivuSplit(x.sub, x.ivu, x); return [dayOfIso(x.at), x.ref, isRet(x) ? `Devolución de ${x.ofRef}` : 'Venta', x.cust?.name || '', num(x.sub), num(x.disc), iv.st, iv.mu, num(x.total), x.pay?.method || '']; })], [11, 10, 20, 24, 10, 10, 10, 12, 10, 16]);
+    sheet('Mostrador', [['Fecha', 'Factura', 'Tipo', 'Cliente', 'Materiales', 'Descuento', 'Labor del técnico', 'Entrega', 'Subtotal', 'IVU estatal', 'IVU municipal', 'Total', 'Forma de pago'], ...c.sales.map(x => { const iv = ivuSplit(x.sub, x.ivu, x); return [dayOfIso(x.at), x.ref, isRet(x) ? `Devolución de ${x.ofRef}` : 'Venta', x.cust?.name || '', num(saleGross(x)), num(x.disc), num(x.labor), num(x.deliv), num(x.sub), iv.st, iv.mu, num(x.total), x.pay?.method || '']; })], [11, 10, 20, 24, 11, 10, 12, 10, 10, 10, 12, 10, 16]);
     sheet('IVU', [['Mes', 'Ventas tributables', 'Exentas', 'IVU estatal', 'IVU municipal', 'IVU total'], ...repMonths(R.from, R.to).map(k => { const r = c.ivu[k] || { tax: 0, ex: 0, st: 0, mu: 0 }; return [k, r.tax, r.ex, r.st, r.mu, r2(r.st + r.mu)]; })], [10, 18, 12, 12, 14, 12]);
     sheet('Ganancia', [['Categoría', 'Vendido (sin IVU)', 'Costo', 'Ganancia', 'Margen'], ...Object.entries(c.gan).map(([k, g]) => [k, g.rev, g.cost, r2(g.rev - g.cost), g.rev ? r2((g.rev - g.cost) / g.rev) : ''])], [26, 16, 12, 12, 10]);
     if (S.ui.repDue?.list) sheet('Por cobrar', [['Tipo', 'Referencia', 'Cliente', 'Teléfono', 'Fecha', 'Días', 'Monto'], ...S.ui.repDue.list.map(x => [x.g === 'garantia' ? 'Garantía (fabricante)' : 'Cliente', x.ref, x.who || '', x.ph || '', x.day, daysSpan(x.day, ymd()) - 1, x.amt])], [20, 16, 24, 12, 11, 6, 10]);
@@ -5023,7 +5053,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.01-b3a943';
+const APP_VERSION = '2026.12.03-13045c';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
