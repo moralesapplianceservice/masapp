@@ -280,6 +280,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14.5px}
 .tbl .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tbl input.inp{min-height:38px;padding:6px 8px;width:96px;text-align:right}
 .tbl .nm{min-width:160px}
+@media (max-width:480px){.tbl .nm{min-width:120px}.tbl td,.tbl th{padding-left:8px;padding-right:8px}}
 .pos{color:var(--ok);font-weight:700} .neg{color:var(--crit);font-weight:700}
 .totals{display:grid;grid-template-columns:1fr auto;gap:4px 18px;font-variant-numeric:tabular-nums;align-self:flex-end;min-width:250px}
 .totals .grand{font-family:var(--font-display);font-weight:800;font-size:27px;line-height:1.1}
@@ -324,6 +325,12 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14.5px}
 .sh-sub{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
 .sh-head h3{flex:1;min-width:0;overflow-wrap:anywhere}
 .sh-body{padding:16px;overflow:auto;display:flex;flex-direction:column;gap:18px;flex:1 1 auto;-webkit-overflow-scrolling:touch}
+/* Lo de adentro no se encoge: si no cabe, baja el cuerpo entero. Sin esto, en el teléfono una tabla con scroll propio quedaba en 0 de alto (las líneas de la devolución no se veían). */
+.sh-body>*{flex-shrink:0}
+.rt-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.rt-head p{margin:0}
+.rt-tbl .nm{min-width:0}
+.rt-bad{display:flex;justify-content:flex-end;gap:6px;margin-top:6px;white-space:nowrap}
 .sh-foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--surface);flex:0 0 auto}
 body.modal-open{overflow:hidden}
 @keyframes up{from{transform:translateY(18px);opacity:.5}to{transform:none;opacity:1}}
@@ -4078,7 +4085,8 @@ ACT.retOpen = () => {
   S.ret = { sale, q: {}, bad: {}, method: sale.pay?.method === 'Crédito / factura' ? 'Crédito / factura' : (sale.pay?.method || 'Efectivo'), reason: 'Pieza equivocada', note: '', footOn: sale.foot !== '' };
   pushModal(`<header class="sh-head"><div class="grow"><h3>Devolución de ${esc(sale.ref)}</h3><div class="small muted">${esc(fmtDateTime(sale.at))}${sale.cust?.name ? ' · ' + esc(sale.cust.name) : ''}</div></div>${closeBtn}</header>
   <div class="sh-body">
-    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Artículo</th><th class="n">Vendido</th><th class="n">Devolver</th><th>Estado</th></tr></thead><tbody>${(sale.lines || []).map((l, i) => { const left = retLeft(sale, i); return `<tr><td class="nm"><b>${esc(l.name)}</b><div class="small muted">${money(l.price)} c/u${num(sale.ret?.[i]) ? ` · ya devuelto ${fq(sale.ret[i])}` : ''}</div></td><td class="n">${fq(l.qty)}</td><td class="n">${left > 0 ? `<input class="inp" id="rt-q-${i}" inputmode="decimal" value="" placeholder="0" data-in="retQ" data-i="${i}" aria-label="Cantidad a devolver de ${esc(l.name)}" style="width:70px"><div class="small muted">máx. ${fq(left)}</div>` : '<span class="muted">—</span>'}</td><td>${left > 0 && l.item ? `<label class="chk small"><input type="checkbox" data-ch="retBad" data-i="${i}"> Defectuosa</label>` : ''}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="rt-head"><p class="small muted">Escribe cuánto devuelve de cada artículo.</p>${(sale.lines || []).some((l, i) => retLeft(sale, i) > 0) ? '<button class="chip" type="button" data-act="retAll">Devolver todo</button>' : ''}</div>
+    <div class="tbl-wrap"><table class="tbl rt-tbl"><thead><tr><th>Artículo</th><th class="n">Vendido</th><th class="n">Devolver</th></tr></thead><tbody>${(sale.lines || []).map((l, i) => { const left = retLeft(sale, i); return `<tr><td class="nm"><b>${esc(l.name)}</b><div class="small muted">${money(l.price)} c/u${num(sale.ret?.[i]) ? ` · ya devuelto ${fq(sale.ret[i])}` : ''}</div></td><td class="n">${fq(l.qty)}</td><td class="n">${left > 0 ? `<input class="inp" id="rt-q-${i}" inputmode="decimal" value="" placeholder="0" data-in="retQ" data-i="${i}" aria-label="Cantidad a devolver de ${esc(l.name)}" style="width:70px"><div class="small muted">máx. ${fq(left)}</div>${l.item ? `<label class="chk small rt-bad"><input type="checkbox" data-ch="retBad" data-i="${i}"> Defectuosa</label>` : ''}` : '<span class="muted">—</span>'}</td></tr>`; }).join('')}</tbody></table></div>
     <p class="small muted">Lo que no está defectuoso vuelve a ${esc(locName(sale.from || 'alm'))}.</p>
     <div class="grid2"><label class="field"><span>Motivo</span><select class="inp" data-ch="retF" data-f="reason">${['Pieza equivocada', 'Defectuosa', 'El cliente ya no la necesita', 'Error en la factura', 'Otro'].map(x => `<option>${esc(x)}</option>`).join('')}</select></label>
       <label class="field"><span>Nota (opcional)</span><input class="inp" data-in="retF" data-f="note"></label></div>
@@ -4098,6 +4106,8 @@ function retCalc(R) {
 }
 const retTotalsHtml = () => { const t = retCalc(S.ret); return `<div class="totals" style="margin-left:auto"><span>Subtotal</span><span>${money(t.sub)}</span>${ivuRowsHtml(t.sub, t.ivu, t)}<span class="grand">A devolver</span><span class="grand">${money(t.total)}</span></div>`; };
 INP.retQ = el => { const R = S.ret; if (!R) return; R.q[el.dataset.i] = el.value; $('#rt-tot').innerHTML = retTotalsHtml(); };
+// Devolver todo: llena cada línea con lo que queda por devolver
+ACT.retAll = () => { const R = S.ret; if (!R) return; const L = topModal()?.layer; (R.sale.lines || []).forEach((l, i) => { const left = retLeft(R.sale, i); if (left <= 0) return; R.q[i] = String(left); const f = L && $('#rt-q-' + i, L); if (f) f.value = fq(left); }); $('#rt-tot').innerHTML = retTotalsHtml(); };
 CHG.retBad = el => { const R = S.ret; if (R) R.bad[el.dataset.i] = el.checked; };
 CHG.retFoot = el => { const R = S.ret; if (R) R.footOn = el.checked; };
 INP.retF = CHG.retF = el => { const R = S.ret; if (R) R[el.dataset.f] = el.value; };
@@ -4106,7 +4116,7 @@ ACT.retGo = async () => {
   const R = S.ret; if (!R || !guard()) return; const sale = R.sale;
   for (const [i, v] of Object.entries(R.q)) if (r2(num(v)) > retLeft(sale, i)) { toast(`Solo quedan ${fq(retLeft(sale, i))} de ${sale.lines[i].name} por devolver.`, 'warn'); return; }
   const t = retCalc(R);
-  if (!t.lines.length) { toast('Escribe cuánto devuelve de cada artículo.', 'warn'); return; }
+  if (!t.lines.length) { toast('Escribe cuánto devuelve de cada artículo.', 'warn'); const f = topModal()?.layer.querySelector('[data-in="retQ"]'); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } return; }
   if (!(await confirmDlg('Registrar devolución', `<p>Se le devuelve <b>${money(t.total)}</b> en ${esc(R.method)}.</p><p class="small muted">Lo que no está defectuoso vuelve al inventario.</p>`, 'Registrar'))) return;
   busy('Registrando la devolución…');
   let no; try { no = await nextNo('ret', 1000); } catch (e) { busy(null); toast(errMsg(e), 'err'); return; }
@@ -5053,7 +5063,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.03-13045c';
+const APP_VERSION = '2026.12.16-002149';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
