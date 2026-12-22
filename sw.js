@@ -1,5 +1,5 @@
 // Guarda la app en el dispositivo para que abra sin internet y se actualice sola.
-const CACHE = 'mas-2026.12.22-164141';
+const CACHE = 'mas-2026.12.22-164549';
 const ASSETS = [
  "./",
  "./index.html",

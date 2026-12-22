@@ -4113,17 +4113,18 @@ function openSaleDetail(sale, sigData, fresh) {
     <div class="totals" style="margin-left:auto">${saleTotRows(sale, { signed: true }).map(([k, v]) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}<span class="grand">${r ? 'Devuelto' : 'Total'}</span><span class="grand">${money(Math.abs(num(sale.total)))}</span></div>
     <p class="small">${r ? 'Devuelto en' : 'Pago'}: <b>${esc(sale.pay?.method || '')}</b>${sale.pay?.ref ? ' · Ref. ' + esc(sale.pay.ref) : ''}${sale.pay?.received ? ` · Recibido ${money(sale.pay.received)} · <b>Cambio ${money(sale.pay.change || 0)}</b>` : ''}</p>
     ${rets.length ? `<p class="small">Devoluciones: ${rets.map(x => `<b>${esc(x)}</b>`).join(', ')}</p>` : ''}
-    <section class="card print-pref"><div class="row-wrap"><span class="small"><b>Imprimir en este equipo:</b></span><div class="chips" role="group" aria-label="Papel">${[['80mm', 'Recibo 80 mm'], ['carta', 'Carta']].map(([k, l]) => `<button class="chip" type="button" data-act="printPaper" data-p="${k}" aria-pressed="${paper === k}">${l}</button>`).join('')}</div>
-      <label class="chk small"><input type="checkbox" data-ch="printAuto" ${PRINT_AUTO() ? 'checked' : ''}> Imprimir solo al cobrar</label></div></section>
+    <section class="card print-pref"><div class="row-wrap"><span class="small"><b>Imprimir en este equipo:</b></span><div class="chips" role="group" aria-label="Papel">${[['80mm', 'Recibo 80 mm'], ['carta', 'Carta'], ...(isPhoneOS() || paper === 'star' ? [['star', 'Impresora Star (Bluetooth)']] : [])].map(([k, l]) => `<button class="chip" type="button" data-act="printPaper" data-p="${k}" aria-pressed="${paper === k}">${l}</button>`).join('')}</div>
+      <label class="chk small"><input type="checkbox" data-ch="printAuto" ${PRINT_AUTO() ? 'checked' : ''}> Imprimir solo al cobrar</label></div>${isPhoneOS() ? '<p class="small muted">Impresora Star: necesita la app gratis Star PassPRNT en este teléfono, con la impresora escogida en ella. Se imprime al tocar Imprimir.</p>' : ''}</section>
     <p class="small muted">Esta factura es interna: no sustituye lo que reporten del IVU en su sistema de cobro.</p>
   </div>
   <footer class="sh-foot"><button class="btn" type="button" data-act="copyText">Copiar</button>${wa ? `<a class="btn" href="${esc(wa)}" target="_blank" rel="noopener">${IC.chat} WhatsApp</a>` : ''}<button class="btn" type="button" data-act="salePdf">${IC.file} PDF</button>${canRet ? `<button class="btn" type="button" data-act="retOpen">Devolver</button>` : ''}${canV ? `<button class="btn" type="button" data-act="saleVoid">Anular venta</button>` : ''}${!r && canVoid() && !Object.keys(sale.rets || {}).length ? `<button class="btn danger" type="button" data-act="saleDelete">Eliminar del todo</button>` : ''}<button class="btn" type="button" data-act="salePrint">Imprimir</button>${r ? '' : `<button class="btn primary" type="button" data-act="saleNext">${IC.plus} Nueva venta</button>`}</footer>`, { onClose: () => { S.saleView = null; } });
-  if (fresh && PRINT_AUTO()) setTimeout(() => ACT.salePrint(), 350);
+  if (fresh && PRINT_AUTO() && paper !== 'star') setTimeout(() => ACT.salePrint(), 350);   // la Star se abre con un toque en Imprimir
 }
 ACT.printPaper = el => { lsSet('printPaper', el.dataset.p); el.parentElement.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', String(c === el))); };
 CHG.printAuto = el => lsSet('printAuto', el.checked ? '1' : null);
 ACT.salePrint = async () => {
   const v = S.saleView; if (!v) return;
+  if (PRINT_PAPER() === 'star') { starPrint(v.sale); return; }
   let sig = v.sig;
   if (!sig && v.sale.sig && S.db) { try { const d = await call(() => S.db.doc('sigs/' + v.sale.id).get()); if (d.exists) sig = safeImg(d.data().img); } catch (e) { console.warn(e); } }
   printHtml(receiptDoc(v.sale, sig, PRINT_PAPER()));
@@ -5248,6 +5249,41 @@ function mvPosSel(ln, i, it) {
 CHG.mvPos = el => { const ln = S.mv?.lines[num(el.dataset.i)]; if (ln) ln.pos = el.value === '_' ? '' : el.value; };
 
 /* =====================================================================
+   Imprimir el recibo en una impresora Star por Bluetooth desde el iPhone (o un Android):
+   la app gratis "Star PassPRNT" recibe el recibo en HTML por su enlace (starpassprnt://)
+   y lo imprime. Safari no puede hablar por Bluetooth con la impresora; PassPRNT sí.
+   ===================================================================== */
+const isPhoneOS = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function openUrl(u) { location.href = u; }
+// El recibo para la Star: 576 puntos de ancho (papel de 80 mm), solo texto (sin logo ni firma: el enlace tiene que ser corto).
+function starHtml(x) {
+  const b = biz(); const r = isRet(x); const c = x.cust || {}; const foot = x.foot ?? footSale();
+  const row = (k, v, cls = '') => `<div class="r ${cls}"><span>${esc(k)}</span><span>${v}</span></div>`;
+  const lines = (x.lines || []).map(l => `<div class="l">${fq(l.qty)} × ${esc(l.name)}</div>${row(l.sku || '', money(num(l.qty) * num(l.price)), 'sm')}${l.serial ? `<div class="sm">Serie ${esc(l.serial)}</div>` : ''}${r && !l.back ? '<div class="sm">Defectuosa: no vuelve al inventario</div>' : ''}`).join('');
+  const war = r ? [] : (x.lines || []).filter(l => l.warranty || l.wphone).map(l => `${esc(l.name)}${l.serial ? ' (serie ' + esc(l.serial) + ')' : ''}: ${esc(l.warranty || 'según el fabricante')}${l.wphone ? `. Servicio de garantía: ${esc(l.wphone)}` : ''}.`);
+  const pay = `${r ? 'Devuelto en' : 'Pago'}: ${esc(x.pay?.method || '')}${x.pay?.ref ? ' · Ref. ' + esc(x.pay.ref) : ''}${x.pay?.received ? `<br>Recibido ${money(x.pay.received)} · Cambio ${money(x.pay.change || 0)}` : ''}`;
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="format-detection" content="telephone=no"><style>
+body{margin:0;width:576px;font:24px/1.3 Arial,Helvetica,sans-serif;color:#000}.c{text-align:center}.biz{font-size:34px;font-weight:700}.sm{font-size:21px}
+.hr{border-top:2px dashed #000;margin:10px 0}.r{display:flex;justify-content:space-between;gap:10px}.l{margin-top:6px}.big{font-size:32px;font-weight:700}.foot{white-space:pre-line}
+</style></head><body>
+<div class="c"><div class="biz">${esc(b.name || '')}</div><div class="sm">${esc(bizAddr())}</div><div class="sm">${esc(b.phone || '')}</div></div>
+<div class="hr"></div><div class="c"><b>${r ? 'DEVOLUCIÓN' : 'FACTURA'} ${esc(x.ref)}</b><div class="sm">${esc(`${fmtDateY(ymd(new Date(x.at)))}, ${fmtTime(x.at)}`)}</div>${r ? `<div class="sm">Factura original ${esc(x.ofRef)}</div>` : ''}</div>
+${c.name || c.phone ? `<div class="sm">Cliente: ${esc(c.name || '')}${c.phone ? ' · ' + esc(fmtPhone(c.phone)) : ''}</div>` : ''}
+<div class="hr"></div>${lines}<div class="hr"></div>
+${saleTotRows(x).map(([k, v]) => row(k, v)).join('')}${row(r ? 'Total devuelto' : 'Total', money(Math.abs(num(x.total))), 'big')}
+<div class="hr"></div><div class="sm">${pay}</div>
+${war.length ? `<div class="hr"></div><div class="sm"><b>Garantía</b><br>${war.join('<br>')}</div>` : ''}
+${x.note ? `<div class="sm">${esc(x.note)}</div>` : ''}
+${foot ? `<div class="hr"></div><div class="c sm foot">${esc(foot)}</div>` : ''}
+</body></html>`;
+}
+function starPrint(x) {
+  const back = new URL('impreso.html', document.baseURI).href;
+  const q = { back, html: starHtml(x), size: '576', cut: 'partial', popup: 'enable' };
+  openUrl('starpassprnt://v1/print/nopreview?' + Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&'));
+}
+
+/* =====================================================================
    Eventos, navegación y arranque
    ===================================================================== */
 let countLocWatched = '';
@@ -5379,7 +5415,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.22-164141';
+const APP_VERSION = '2026.12.22-164549';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
