@@ -295,6 +295,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14.5px}
 .grid4{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media (min-width:760px){.grid4{grid-template-columns:repeat(4,1fr)}}
 .check{display:flex;flex-direction:column;gap:12px;padding:12px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;background:var(--bg)}
+.more-appl{display:flex;flex-direction:column;gap:12px;margin-top:12px}.more-appl .check{border-left-color:var(--muted)}
 .fichas{display:flex;flex-wrap:wrap;gap:6px}
 .ficha{padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-weight:700;font-size:14px;cursor:pointer;min-height:38px;text-align:left;line-height:1.25}
 .ficha[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
@@ -776,7 +777,11 @@ const allCats = () => [...new Set([...(cfg().categories || []), ...itemsArr().ma
 /* ---------- Órdenes ---------- */
 const allOrders = () => [...S.orders.values(), ...S.closed.values()];
 const getOrder = id => S.orders.get(id) || S.closed.get(id) || null;
-const applLabel = o => [o?.appl?.type, o?.appl?.brand].filter(Boolean).join(' ') || 'Equipo';
+// Equipos de la llamada: el principal (appl) y los que se añadieron en la misma llamada (more).
+const orderAppls = o => [o?.appl || {}, ...(Array.isArray(o?.more) ? o.more : []).filter(a => a && (a.type || a.brand || a.model || a.serial || a.problem))];
+const applName = a => [a?.type, a?.brand].filter(Boolean).join(' ');
+const applLabel = o => orderAppls(o).map(applName).filter(Boolean).join(' + ') || 'Equipo';
+const applLine = a => [applName(a) || 'Equipo', a?.model ? 'Modelo ' + a.model : '', a?.serial ? 'Serie ' + a.serial : ''].filter(Boolean).join(' · ');
 const routeOf = (techId, day) => allOrders().filter(o => o.tech === techId && o.date === day && o.status !== 'cancelada').sort((a, b) => num(a.seq || 999) - num(b.seq || 999) || num(a.no) - num(b.no));
 const inPool = o => o.open && (!o.tech || !o.date || o.status === 'pend_pieza');
 const priSort = (a, b) => (b.pri === 'alta') - (a.pri === 'alta') || String(a.created).localeCompare(String(b.created));
@@ -831,7 +836,7 @@ function routeLinks(stops) {
   return out;
 }
 const waUrl = (phone, text) => { const n = waNum(phone); return n ? `https://wa.me/${n}?text=${encodeURIComponent(text)}` : ''; };
-const msgEnCamino = o => `Saludos ${firstName(o.cust?.name)}, le saluda ${techName(o.tech) === 'Sin asignar' ? 'el técnico' : techName(o.tech)} de ${biz().name}. Voy en camino para el servicio de su ${(o.appl?.type || 'equipo').toLowerCase()} (orden #${o.no}).`;
+const msgEnCamino = o => `Saludos ${firstName(o.cust?.name)}, le saluda ${techName(o.tech) === 'Sin asignar' ? 'el técnico' : techName(o.tech)} de ${biz().name}. Voy en camino para el servicio de su ${joinY(orderAppls(o).map(a => String(a.type || '').toLowerCase()).filter(Boolean)) || 'equipo'} (orden #${o.no}).`;
 
 /* ---------- Capa de datos ---------- */
 const E = (code, message) => ({ code, message });
@@ -1226,7 +1231,7 @@ function vLlamadas() {
   else if (f === 'cerradas') list = [...S.closed.values()];
   else if (f === 'todas') list = allOrders();
   else list = open;
-  if (q) list = list.filter(o => norm([o.no, o.cust?.name, o.cust?.phone, digits(o.cust?.phone), o.cust?.addr, o.cust?.mun, o.appl?.type, o.appl?.brand, o.appl?.model, o.problem].join(' ')).includes(q));
+  if (q) list = list.filter(o => norm([o.no, o.cust?.name, o.cust?.phone, digits(o.cust?.phone), o.cust?.addr, o.cust?.mun, ...orderAppls(o).flatMap(a => [a.type, a.brand, a.model, a.serial, a.problem]), o.problem].join(' ')).includes(q));
   list.sort((a, b) => (b.open - a.open) || (a.open ? (priSort(a, b) || String(a.date || '9').localeCompare(String(b.date || '9'))) : String(b.closedAt || '').localeCompare(String(a.closedAt || ''))));
   const chip = (id, label) => `<button class="chip" type="button" data-act="filter" data-f="${id}" aria-pressed="${f === id}">${label}${counts[id] != null ? `<span class="c">${counts[id]}</span>` : ''}</button>`;
   return `
@@ -1729,6 +1734,7 @@ function openOrder(id, preset) {
   if (id && !o) { toast('No se encontró esa orden.', 'warn'); return; }
   const M = { id: o?.id || null, isNew: !o, o: o ? clone(o) : newOrderTpl() };
   if (!o && preset?.cust) M.o.cust = { ...preset.cust };
+  if (!Array.isArray(M.o.more)) M.o.more = [];
   if (o) checksInit(M);
   M.o0 = clone(M.o);
   S.om = M;
@@ -1738,6 +1744,7 @@ function openOrder(id, preset) {
 function refreshOrderSheet(M, patch) {
   const base = clone(getOrder(M.id) || M.o);
   if (patch) deepMerge(base, patch);
+  if (!Array.isArray(base.more)) base.more = [];
   M.o = base; checksInit(M); M.o0 = clone(base);
   const body = M.layer.querySelector('.sheet');
   const scroll = M.layer.querySelector('.sh-body')?.scrollTop || 0;
@@ -1769,7 +1776,7 @@ function orderSheet(M) {
       <div class="row-wrap"><a class="btn sm" href="${esc(navUrl(o))}" target="_blank" rel="noopener">${IC.nav} Navegar</a><a class="btn sm" href="${esc(wazeUrl(o))}" target="_blank" rel="noopener">Waze</a>${wa ? `<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">${IC.chat} Voy en camino</a>` : ''}</div>
     </section>
     <section class="kv">
-      <div><span>Equipo</span><b>${esc(applLabel(o))}</b>${o.appl?.model ? ` · Modelo <span class="mono">${esc(o.appl.model)}</span>` : ''}${o.appl?.serial ? ` · Serie <span class="mono">${esc(o.appl.serial)}</span>` : ''} · ${esc(WARRANTY[o.appl?.warranty || 'no'] || '')}</div>
+      ${orderAppls(o).map((a, i, A) => `<div><span>${A.length > 1 ? 'Equipo ' + (i + 1) : 'Equipo'}</span><b>${esc(applName(a) || 'Equipo')}</b>${a.model ? ` · Modelo <span class="mono">${esc(a.model)}</span>` : ''}${a.serial ? ` · Serie <span class="mono">${esc(a.serial)}</span>` : ''}${i === 0 ? ' · ' + esc(WARRANTY[a.warranty || 'no'] || '') : ''}${i && a.problem ? ` · ${esc(a.problem)}` : ''}</div>`).join('')}
       <div><span>Problema reportado</span>${esc(o.problem || '—')}</div>
       ${o.notes ? `<div><span>Notas internas</span>${esc(o.notes)}</div>` : ''}
     </section>
@@ -1826,8 +1833,38 @@ function applFields(o) {
     <label class="field"><span>Garantía</span><select class="inp" id="o-warr">${Object.entries(WARRANTY).map(([k, v]) => `<option value="${k}" ${(a.warranty || 'no') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <label class="field"><span>Modelo</span><input class="inp" id="o-model" value="${esc(a.model || '')}" autocomplete="off"></label>
     <label class="field"><span>Número de serie</span><input class="inp" id="o-serial" value="${esc(a.serial || '')}" autocomplete="off"></label>
-  </div><datalist id="dl-brands">${BRANDS.map(b => `<option value="${esc(b)}"></option>`).join('')}</datalist>`;
+  </div><datalist id="dl-brands">${BRANDS.map(b => `<option value="${esc(b)}"></option>`).join('')}</datalist>
+  <div id="o-more" class="more-appl">${moreApplHtml(Array.isArray(o.more) ? o.more : [])}</div>`;
 }
+/* Otros equipos en la misma llamada (una lavaplatos y una nevera…): la parte está cerrada y se abre con el botón. */
+function moreApplHtml(list) {
+  return `${list.map((a, i) => `<div class="check more-row" data-mrow="${i}" data-id="${esc(a.id || '')}">
+    <div class="row-wrap"><b>Equipo ${i + 2}</b><span class="spacer"></span><button class="btn ghost sm" type="button" data-act="moreRm" data-i="${i}">Quitar</button></div>
+    <div class="grid4">
+      <label class="field"><span>Equipo</span><select class="inp" id="o-m-type-${i}"><option value="">Escoge…</option>${APPLIANCES.map(x => `<option ${a.type === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+      <label class="field"><span>Marca</span><input class="inp" id="o-m-brand-${i}" list="dl-brands" value="${esc(a.brand || '')}" autocomplete="off" data-in="visitHint"></label>
+      <label class="field"><span>Modelo</span><input class="inp" id="o-m-model-${i}" value="${esc(a.model || '')}" autocomplete="off"></label>
+      <label class="field"><span>Número de serie</span><input class="inp" id="o-m-serial-${i}" value="${esc(a.serial || '')}" autocomplete="off"></label>
+    </div>
+    <label class="field"><span>¿Qué le pasa? (si es distinto)</span><input class="inp" id="o-m-prob-${i}" value="${esc(a.problem || '')}" autocomplete="off"></label>
+  </div>`).join('')}
+  <div><button class="btn sm" type="button" data-act="moreAdd">${IC.plus} ${list.length ? 'Otro equipo más' : 'Otro equipo en esta llamada'}</button></div>`;
+}
+function readMore(root) {
+  return [...root.querySelectorAll('#o-more [data-mrow]')].map(r => {
+    const i = r.dataset.mrow; const g = k => (root.querySelector(`#o-m-${k}-${i}`)?.value || '').trim();
+    return { id: r.dataset.id || uid(6), type: g('type'), brand: g('brand'), model: g('model'), serial: g('serial'), problem: g('prob') };
+  });
+}
+const moreFilled = a => !!(a.type || a.brand || a.model || a.serial || a.problem);
+function moreRefresh(list, focus) {
+  const M = S.om; const box = M?.layer?.querySelector('#o-more'); if (!box) return;
+  box.innerHTML = moreApplHtml(list);
+  if (focus != null) M.layer.querySelector(`#o-m-type-${focus}`)?.focus();
+  updateVisitHint(M);
+}
+ACT.moreAdd = () => { const M = S.om; if (!M?.layer) return; const list = readMore(M.layer); list.push({ id: uid(6), type: '', brand: '', model: '', serial: '', problem: '' }); moreRefresh(list, list.length - 1); };
+ACT.moreRm = el => { const M = S.om; if (!M?.layer) return; const list = readMore(M.layer); list.splice(num(el.dataset.i), 1); moreRefresh(list); };
 const winSelect = o => `<label class="field"><span>Horario</span><select class="inp" id="o-pwin">${Object.entries(WINDOWS).map(([k, v]) => `<option value="${k}" ${(o.pref?.win || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`;
 function problemFields(o, isNew) {
   return `<label class="field"><span>Problema que reporta el cliente</span><textarea class="inp" id="o-problem" rows="3">${esc(o.problem || '')}</textarea></label>
@@ -1908,6 +1945,7 @@ function readOrderFields() {
   const out = {};
   if (g('o-name') !== undefined) out.cust = { name: g('o-name'), phone: g('o-phone'), phone2: g('o-phone2'), addr: g('o-addr'), mun: g('o-mun'), ref: g('o-ref'), maps: g('o-maps') };
   if (g('o-atype') !== undefined) out.appl = { type: g('o-atype'), brand: g('o-brand'), model: g('o-model'), serial: g('o-serial'), warranty: g('o-warr') || 'no' };
+  if (root.querySelector('#o-more')) out.more = readMore(root).filter(moreFilled);
   if (g('o-problem') !== undefined) out.problem = g('o-problem');
   if (g('o-pri') !== undefined) out.pri = g('o-pri') || 'normal';
   if (g('o-notes') !== undefined) out.notes = g('o-notes');
@@ -1972,6 +2010,11 @@ function buildOrderPatch(M, extra = {}) {
   if (M.sigDirty && M.sigCanvas) { patch.sig = M.sigCanvas.toDataURL('image/png'); patch.sigName = (nameEl?.value || '').trim(); patch.sigAt = nowIso(); patch.foot = footSvc(); }
   if (extra.status) { const sp = statusPatch(o, extra.status, extra.note || ''); Object.assign(h, sp.h); delete sp.h; Object.assign(patch, sp); }
   if (extra.more) Object.assign(patch, extra.more);
+  if (patch.more && M.checks?.length) {
+    const have = new Set(M.checks.map(c => c.from).filter(Boolean));
+    const add = patch.more.filter(a => a.id && !have.has(a.id)).map(checkFromAppl);
+    if (add.length) patch.checks = [...(patch.checks || M.checks), ...add];
+  }
   if (Object.keys(h).length) patch.h = h;
   if (!Object.keys(patch).length) return null;
   const merged = deepMerge(clone(o), patch);
@@ -2031,10 +2074,10 @@ ACT.saveNewOrder = async () => {
     const assigned = !!(f.tech && f.date);
     const status = assigned ? 'programada' : 'nueva';
     const doc = {
-      no, created: at, by: S.profile, status, open: true, pri: f.pri || 'normal', cust: f.cust, ph: ph10(digits(f.cust.phone)), appl: f.appl,
+      no, created: at, by: S.profile, status, open: true, pri: f.pri || 'normal', cust: f.cust, ph: ph10(digits(f.cust.phone)), appl: f.appl, ...(f.more?.length ? { more: f.more } : {}),
       problem: f.problem || '', notes: f.notes || '', pref: { date: f.pref?.date || null, win: f.pref?.win || '' },
       tech: f.tech || null, date: assigned ? f.date : null, seq: assigned ? nextSeq(f.tech, f.date) : null,
-      charges: { visit: visitFeeFor({ cust: f.cust, appl: f.appl }).fee, labor: 0, discount: 0 }, ivuOn: true, parts: [], warrantyText: biz().warranty || '',
+      charges: { visit: visitFeeFor({ cust: f.cust, appl: f.appl, more: f.more }).fee, labor: 0, discount: 0 }, ivuOn: true, parts: [], warrantyText: biz().warranty || '',
       pay: { method: '', amount: 0, status: f.appl.warranty === 'fabrica' ? 'garantia' : 'pendiente' }, t: {}, closedAt: null, total: 0,
       h: { [hid()]: { at, by: S.profile, s: status, note: 'Llamada registrada' + (assigned ? ` para ${techName(f.tech)}, ${fmtShort(f.date)}` : '') } },
     };
@@ -2097,7 +2140,9 @@ ACT.useAppl = el => {
   const o = S.om?.lookup?.[el.dataset.id]; if (!o) return; const a = o.appl || {}; const L = S.om.layer;
   const set = (id, v) => { const x = L.querySelector('#' + id); if (x && v != null) x.value = v; };
   set('o-atype', a.type); set('o-brand', a.brand); set('o-model', a.model); set('o-serial', a.serial); set('o-warr', a.warranty || 'no');
-  toast('Datos del equipo copiados', 'ok');
+  const more = orderAppls(o).slice(1).map(x => ({ id: uid(6), type: x.type || '', brand: x.brand || '', model: x.model || '', serial: x.serial || '', problem: '' }));
+  if (more.length) moreRefresh(more);
+  toast(more.length ? 'Datos de los equipos copiados' : 'Datos del equipo copiados', 'ok');
 };
 /* Piezas en la orden */
 ACT.addPart = async () => {
@@ -2140,7 +2185,8 @@ ACT.rmPart = async el => {
 const mergedOrder = M => deepMerge(clone(getOrder(M.id) || M.o), readOrderFields());
 function summaryText(o) {
   const t = orderTotals(o); const b = biz();
-  const L = [`${b.name} — Orden de servicio #${o.no}`, `Cliente: ${o.cust?.name || ''}`, `Equipo: ${applLabel(o)}${o.appl?.model ? ' ' + o.appl.model : ''}`];
+  const A = orderAppls(o);
+  const L = [`${b.name} — Orden de servicio #${o.no}`, `Cliente: ${o.cust?.name || ''}`, ...A.map((a, i) => `${A.length > 1 ? 'Equipo ' + (i + 1) : 'Equipo'}: ${applName(a) || 'Equipo'}${a.model ? ' ' + a.model : ''}`)];
   if (o.diag) L.push(`Diagnóstico: ${o.diag}`);
   if (o.work) L.push(`Trabajo realizado: ${o.work}`);
   (o.parts || []).forEach(p => L.push(`• ${fq(p.qty)} × ${p.name}: ${money(num(p.qty) * num(p.price))}`));
@@ -2182,7 +2228,7 @@ function receiptHtml(o, lg) {
 <button onclick="window.print()">Imprimir</button>
 ${lg ? `<img src="${lg}" alt="${esc(b.name)}" style="display:block;max-width:340px;width:100%;height:auto;margin-bottom:6px">` : ''}${lgInfo ? '' : `<h1>${esc(b.name)}</h1><div class="muted">${esc([bizAddr(), b.phone].filter(Boolean).join(' · '))}</div>`}
 <h2>Orden de servicio #${esc(o.no)}</h2>
-<div class="box"><b>Cliente:</b> ${esc(o.cust?.name || '')} · ${esc(fmtPhone(o.cust?.phone))}<br><b>Dirección:</b> ${esc([o.cust?.addr, o.cust?.mun].filter(Boolean).join(', '))}<br><b>Equipo:</b> ${esc(applLabel(o))}${o.appl?.model ? ' · Modelo ' + esc(o.appl.model) : ''}${o.appl?.serial ? ' · Serie ' + esc(o.appl.serial) : ''} · ${esc(WARRANTY[o.appl?.warranty || 'no'] || '')}<br><b>Técnico:</b> ${esc(techName(o.tech))} · <b>Fecha:</b> ${esc(o.t?.done ? fmtDateTime(o.t.done) : fmtShort(o.date))}</div>
+<div class="box"><b>Cliente:</b> ${esc(o.cust?.name || '')} · ${esc(fmtPhone(o.cust?.phone))}<br><b>Dirección:</b> ${esc([o.cust?.addr, o.cust?.mun].filter(Boolean).join(', '))}<br>${orderAppls(o).length > 1 ? orderAppls(o).map((a, i) => `<b>Equipo ${i + 1}:</b> ${esc(applLine(a))}${i ? (a.problem ? ' · ' + esc(a.problem) : '') : ' · ' + esc(WARRANTY[a.warranty || 'no'] || '')}`).join('<br>') : `<b>Equipo:</b> ${esc(applLabel(o))}${o.appl?.model ? ' · Modelo ' + esc(o.appl.model) : ''}${o.appl?.serial ? ' · Serie ' + esc(o.appl.serial) : ''} · ${esc(WARRANTY[o.appl?.warranty || 'no'] || '')}`}<br><b>Técnico:</b> ${esc(techName(o.tech))} · <b>Fecha:</b> ${esc(o.t?.done ? fmtDateTime(o.t.done) : fmtShort(o.date))}</div>
 <p><b>Problema reportado:</b> ${esc(o.problem || '')}</p>${o.diag ? `<p><b>Diagnóstico:</b> ${esc(o.diag)}</p>` : ''}${o.work ? `<p><b>Trabajo realizado:</b> ${esc(o.work)}</p>` : ''}
 <table><thead><tr><th>Descripción</th><th class="r">Cant.</th><th class="r">Precio</th><th class="r">Total</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="4" class="muted">Sin cargos</td></tr>'}</tbody></table>
 <table class="tot"><tr><td>Subtotal</td><td class="r">${money(t.sub)}</td></tr>${ivuRows(t.sub, t.ivu, t).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${money(v)}</td></tr>`).join('')}<tr><td class="big">Total</td><td class="r big">${money(t.total)}</td></tr></table>
@@ -3183,7 +3229,7 @@ const mfrFor = brand => (Array.isArray(cfg().mfr) ? cfg().mfr : []).find(m => m 
 const locTxt = it => [it.rack && rackName(locKey(it.rack)), it.shelf && 'Tablilla ' + it.shelf].filter(Boolean).join(' · ') || (it.bin || '');
 function visitFeeFor(o) {
   const f = fees();
-  const brands = [o.appl?.brand, ...(o.checks || []).map(c => c.brand)].filter(Boolean).map(norm);
+  const brands = [...orderAppls(o).map(a => a.brand), ...(o.checks || []).map(c => c.brand)].filter(Boolean).map(norm);
   let best = null;
   for (const b of f.brands || []) if ((b.brands || []).some(x => brands.includes(norm(x))) && (!best || num(b.fee) > best.fee)) best = { fee: num(b.fee), why: b.name || 'marca' };
   if (best) return best;
@@ -3197,9 +3243,11 @@ CHG.waive = () => { if (S.om) S.om.waiveManual = true; recalcOrder(); };
 ACT.recalcVisit = () => { const M = S.om; if (!M) return; const v = visitFeeFor(mergedOrder(M)); const el = M.layer.querySelector('#o-visit'); if (el) el.value = fq(v.fee); recalcOrder(); };
 
 /* ---------- Equipos revisados (fichas) ---------- */
+// Una ficha por cada equipo de la llamada; las de los equipos añadidos recuerdan de cuál vienen (from) y lo que reportó el cliente (rep).
+const checkFromAppl = a => ({ type: a?.type || '', brand: a?.brand || '', model: a?.model || '', serial: a?.serial || '', issues: [], result: '', need: '', note: '', ...(a?.id ? { from: a.id } : {}), ...(a?.id && a.problem ? { rep: a.problem } : {}) });
 function checksInit(M) {
   const o = M.o;
-  M.checks = Array.isArray(o.checks) && o.checks.length ? clone(o.checks) : [{ type: o.appl?.type || '', brand: o.appl?.brand || '', model: o.appl?.model || '', serial: o.appl?.serial || '', issues: [], result: '', need: '', note: '' }];
+  M.checks = Array.isArray(o.checks) && o.checks.length ? clone(o.checks) : orderAppls(o).map(checkFromAppl);
   M.checks.forEach(c => { c.issues = Array.isArray(c.issues) ? [...c.issues] : []; for (const k of ['type', 'brand', 'model', 'serial', 'result', 'need', 'note']) c[k] = c[k] || ''; });
   M.waiveManual = false;
   M.est = { lines: (o.est?.lines || []).map(l => ({ id: l.id || uid(8), item: l.item || null, qty: l.qty ?? 1, sku: l.sku || '', name: l.name || '', price: l.price ?? '' })), labor: o.est?.labor || '' };
@@ -3213,7 +3261,7 @@ function checkCard(c, i, n) {
       <label class="field"><span>Marca</span><input class="inp" id="ck-brand-${i}" list="dl-brands" value="${esc(c.brand)}" data-in="ckField" data-i="${i}" data-f="brand" autocomplete="off"></label>
       <label class="field"><span>Modelo</span><input class="inp" id="ck-model-${i}" value="${esc(c.model)}" data-in="ckField" data-i="${i}" data-f="model" autocomplete="off"></label>
       <label class="field"><span>Serie</span><input class="inp" id="ck-serial-${i}" value="${esc(c.serial)}" data-in="ckField" data-i="${i}" data-f="serial" autocomplete="off"></label>
-    </div>
+    </div>${c.rep ? `<p class="small muted">Lo que reportó el cliente: ${esc(c.rep)}</p>` : ''}
     <div class="field"><span>¿Qué se encontró? Toca para marcar</span><div class="fichas">${[...list, ...extra].map(x => `<button type="button" class="ficha" data-act="ckIssue" data-i="${i}" data-v="${esc(x)}" aria-pressed="${c.issues.includes(x)}">${esc(x)}</button>`).join('')}</div></div>
     <div class="field"><span>Resultado</span><div class="fichas">${Object.entries(RESULTS).map(([k, v]) => `<button type="button" class="ficha res" data-act="ckResult" data-i="${i}" data-v="${k}" aria-pressed="${c.result === k}">${v}</button>`).join('')}</div></div>
     ${c.result === 'pieza' ? `<label class="field"><span>¿Qué pieza hay que pedir?</span><input class="inp" id="ck-need-${i}" value="${esc(c.need)}" data-in="ckField" data-i="${i}" data-f="need" placeholder="Ej.: tarjeta de control"></label>` : ''}
@@ -3453,6 +3501,7 @@ async function serviceInvoicePdf(o) {
   P.y = Math.max(ly, P.y) + 8;
   const checks = (o.checks || []).filter(x => x.type || x.issues?.length);
   if (checks.length) P.table([{ label: 'Equipo', w: 130 }, { label: 'Marca', w: 90 }, { label: 'Modelo', w: 100 }, { label: 'Serie', w: 92 }, { label: 'Resultado', w: 120 }], checks.map(x => ({ cells: [x.type || 'Equipo', x.brand || '', x.model || '', x.serial || '', RESULTS[x.result] || ''] })));
+  else if (orderAppls(o).length > 1) P.table([{ label: 'Equipo', w: 130 }, { label: 'Marca', w: 90 }, { label: 'Modelo', w: 100 }, { label: 'Serie', w: 92 }, { label: 'Lo que reportó', w: 120 }], orderAppls(o).map((a, i) => ({ cells: [a.type || 'Equipo', a.brand || '', a.model || '', a.serial || '', i ? a.problem || '' : ''] })));
   else P.text(`Equipo: ${applLabel(o)}${o.appl?.model ? ' · Modelo ' + o.appl.model : ''}${o.appl?.serial ? ' · Serie ' + o.appl.serial : ''}`, { gap: 8 });
   P.label('Problema reportado'); P.text(o.problem || '', { gap: 8 });
   if (o.diag) { P.label('Diagnóstico'); P.text(o.diag, { gap: 8 }); }
@@ -3506,12 +3555,14 @@ async function routePdf(techIds, day) {
     if (!r.length) P.text('Sin paradas este día.');
     r.forEach((o, i) => {
       const c = o.cust || {};
-      P.need(118);
+      const A = orderAppls(o);
+      P.need(118 + 13 * (A.length - 1));
       const vt = visitToCollect(o);
       P.text(`${i + 1}.  ${c.name || 'Sin nombre'}   ·   Orden #${o.no}${o.pri === 'alta' ? '   ·   URGENTE' : ''}${o.pref?.win ? '   ·   ' + WINDOWS[o.pref.win] : ''}${vt ? '   ·   ' + vt : ''}`, { size: 11, bold: true, gap: 2 });
       P.text(`Tel. ${fmtPhone(c.phone)}${c.phone2 ? ' / ' + fmtPhone(c.phone2) : ''}`, { gap: 1 });
       P.text(`${c.addr || 'Sin dirección'}${c.mun ? ', ' + c.mun : ''}${c.ref ? '  ·  Referencia: ' + c.ref : ''}`, { gap: 1 });
-      P.text(`Equipo: ${applLabel(o)}${o.appl?.model ? ' · Modelo ' + o.appl.model : ''}${o.appl?.serial ? ' · Serie ' + o.appl.serial : ''} · ${WARRANTY[o.appl?.warranty || 'no'] || ''}`, { gap: 1 });
+      if (A.length > 1) A.forEach((a, j) => P.text(`Equipo ${j + 1}: ${applLine(a)}${j ? (a.problem ? ' · ' + a.problem : '') : ' · ' + (WARRANTY[a.warranty || 'no'] || '')}`, { gap: 1 }));
+      else P.text(`Equipo: ${applLabel(o)}${o.appl?.model ? ' · Modelo ' + o.appl.model : ''}${o.appl?.serial ? ' · Serie ' + o.appl.serial : ''} · ${WARRANTY[o.appl?.warranty || 'no'] || ''}`, { gap: 1 });
       P.text(`Problema: ${o.problem || ''}`, { gap: 1 });
       if (o.notes) P.text(`Notas: ${o.notes}`, { gap: 1, color: '#444444' });
       if (o.status === 'pend_pieza' && o.need) P.text(`Pieza: ${o.need}`, { gap: 1, color: '#444444' });
@@ -4938,7 +4989,7 @@ ACT.repXlsx = async () => {
     sheet('Resumen', [[`Reportes · ${biz().name || ''}`], [`Periodo: ${R.from} a ${R.to}`, `Comparado con: ${R.pf} a ${R.pt}`], [], ['', 'Periodo', 'Anterior'], ['Total cobrado (con IVU)', c.total, p.total], ['Servicios (cantidad)', c.svN, p.svN], ['Servicios (cobrado)', c.svTot, p.svTot], ['Ventas de mostrador (cantidad)', c.moN, p.moN], ['Mostrador (cobrado, neto de devoluciones)', c.moTot, p.moTot], ['Devoluciones', c.ret, p.ret], ['Mostrador: piezas (sin IVU)', c.pz, p.pz], ['Mostrador: equipos (sin IVU)', c.eq, p.eq], ['Mostrador: labor y entrega (sin IVU)', c.lab, p.lab]], [42, 16, 16]);
     sheet('Por mes', [['Mes', 'Servicios', 'Cobrado en servicios', 'Mostrador', 'Total'], ...repMonths(R.from, R.to).map(k => { const r = c.byMonth[k] || { sv: 0, mo: 0, svN: 0 }; return [k, r.svN, r.sv, r.mo, r2(r.sv + r.mo)]; })], [10, 12, 20, 14, 14]);
     sheet('Técnicos', [['Técnico', 'Servicios', 'Del registro', 'Cobrado', 'Promedio', 'Minutos promedio en el lugar', 'Regresos en 30 días'], ...Object.entries(c.byTech).map(([n, r]) => [n, r.n, r.reg, r.tot, r.n ? r2(r.tot / r.n) : 0, r.mins.length ? Math.round(sum(r.mins, x => x) / r.mins.length) : '', r.back])], [18, 10, 12, 14, 12, 26, 18]);
-    sheet('Servicios', [['Fecha', 'Orden', 'Cliente', 'Teléfono', 'Municipio', 'Técnico', 'Equipo', 'Marca', 'Subtotal', 'IVU estatal', 'IVU municipal', 'Total', 'Forma de pago', 'Estado del cobro'], ...c.sv.map(x => [x.day, x.o.no, x.o.cust?.name || '', x.o.ph || '', x.o.cust?.mun || '', x.tech, x.o.appl?.type || '', x.o.appl?.brand || '', x.t.sub, x.t.ivuSt, x.t.ivuMu, x.t.total, x.o.pay?.method || '', PAY_STATUS[x.o.pay?.status] || ''])], [11, 8, 24, 12, 12, 12, 14, 12, 10, 10, 12, 10, 16, 18]);
+    sheet('Servicios', [['Fecha', 'Orden', 'Cliente', 'Teléfono', 'Municipio', 'Técnico', 'Equipo', 'Marca', 'Subtotal', 'IVU estatal', 'IVU municipal', 'Total', 'Forma de pago', 'Estado del cobro'], ...c.sv.map(x => [x.day, x.o.no, x.o.cust?.name || '', x.o.ph || '', x.o.cust?.mun || '', x.tech, orderAppls(x.o).map(a => a.type).filter(Boolean).join(' + '), orderAppls(x.o).map(a => a.brand).filter(Boolean).join(' + '), x.t.sub, x.t.ivuSt, x.t.ivuMu, x.t.total, x.o.pay?.method || '', PAY_STATUS[x.o.pay?.status] || ''])], [11, 8, 24, 12, 12, 12, 14, 12, 10, 10, 12, 10, 16, 18]);
     sheet('Mostrador', [['Fecha', 'Factura', 'Tipo', 'Cliente', 'Materiales', 'Descuento', 'Labor del técnico', 'Entrega', 'Subtotal', 'IVU estatal', 'IVU municipal', 'Total', 'Forma de pago'], ...c.sales.map(x => { const iv = ivuSplit(x.sub, x.ivu, x); return [dayOfIso(x.at), x.ref, isRet(x) ? `Devolución de ${x.ofRef}` : 'Venta', x.cust?.name || '', num(saleGross(x)), num(x.disc), num(x.labor), num(x.deliv), num(x.sub), iv.st, iv.mu, num(x.total), x.pay?.method || '']; })], [11, 10, 20, 24, 11, 10, 12, 10, 10, 10, 12, 10, 16]);
     sheet('IVU', [['Mes', 'Ventas tributables', 'Exentas', 'IVU estatal', 'IVU municipal', 'IVU total'], ...repMonths(R.from, R.to).map(k => { const r = c.ivu[k] || { tax: 0, ex: 0, st: 0, mu: 0 }; return [k, r.tax, r.ex, r.st, r.mu, r2(r.st + r.mu)]; })], [10, 18, 12, 12, 14, 12]);
     sheet('Ganancia', [['Categoría', 'Vendido (sin IVU)', 'Costo', 'Ganancia', 'Margen'], ...Object.entries(c.gan).map(([k, g]) => [k, g.rev, g.cost, r2(g.rev - g.cost), g.rev ? r2((g.rev - g.cost) / g.rev) : ''])], [26, 16, 12, 12, 10]);
@@ -5082,7 +5133,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.22-162337';
+const APP_VERSION = '2026.12.22-162836';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
