@@ -62,6 +62,7 @@
   color-scheme:dark;
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}   /* .field y .grid2 tienen su propio display y no se escondían */
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-body);font-size:16px;line-height:1.45;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
 h1,h2,h3,h4{font-family:var(--font-display);font-weight:800;line-height:1.08;margin:0;text-wrap:balance}
@@ -5415,7 +5416,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.22-164549';
+const APP_VERSION = '2026.12.22-171245';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
@@ -5424,7 +5425,7 @@ const W = {
   users: null, usersUnsub: null, userUnsub: null, started: false, revoked: false, leaving: false,
   sw: null, updReady: false, lastCheck: 0, impPlan: null, shareFile: null, pendingName: '', uJson: '',
 };
-const ROLE_LABEL = { pending: 'Esperando aprobación', office: 'Oficina', tech: 'Técnico', seller: 'Vendedor', viewer: 'Solo ver', admin: 'Administrador', off: 'Sin acceso' };
+const ROLE_LABEL = { pending: 'Esperando aprobación', office: 'Oficina', tech: 'Técnico', seller: 'Vendedor', viewer: 'Solo ver', admin: 'Administrador', off: 'Sin acceso', del: 'Eliminada' };
 const isStaffRole = r => ['admin', 'office', 'tech', 'seller', 'viewer'].includes(r);
 const officeRole = r => r === 'admin' || r === 'office' || r === 'viewer';   // ven la app como la oficina
 const ROLE_HELP = [
@@ -5432,7 +5433,7 @@ const ROLE_HELP = [
   ['tech', 'su ruta, las llamadas disponibles, su guagua y buscar piezas.'],
   ['seller', 'vende en el mostrador, busca artículos (precio y dónde están) y ve las ventas. No cambia el inventario, los racks, las llamadas ni los ajustes, y no hace devoluciones.'],
   ['viewer', 've todo (llamadas, rutas, inventario, ventas y reportes), pero no puede cambiar nada.'],
-  ['admin', 'como la oficina, y además aprueba cuentas, anula ventas y carga datos.'],
+  ['admin', 'como la oficina, y además aprueba y elimina cuentas, anula ventas y carga datos.'],
   ['off', 'no puede ver los datos.'],
 ];
 const roleHelpHtml = () => `<ul class="small muted">${ROLE_HELP.map(([r, t]) => `<li><b>${esc(ROLE_LABEL[r])}</b>: ${esc(t)}</li>`).join('')}</ul>`;
@@ -5446,7 +5447,7 @@ const VIEWER_NO = new Set(['addPart', 'assign', 'autoSort', 'cancelOrder', 'ckAI
   'custNewOrder', 'custNewSale', 'custSave', 'editLoc', 'editTech', 'feeAdd', 'feeRm', 'feesSave', 'fixTypesGo', 'fromShow', 'impGo', 'impOpen', 'impRun', 'importOpen', 'linkMe', 'logoReset',
   'mfrAdd', 'mfrRm', 'mfrSave', 'move', 'moveRack', 'moveStop', 'mvSubmit', 'newItem', 'newOrder', 'newSale', 'pendPieza', 'placeGroup', 'placeOne', 'promoAI', 'remDone', 'remEdit',
   'reopenOrder', 'repSalePaid', 'restockRun', 'retGo', 'retOpen', 'rmPart', 'saleDelete', 'saleSubmit', 'saleVoid', 'saveBiz', 'saveCats', 'saveItem', 'saveNewOrder', 'saveOrder',
-  'saveSpecialRacks', 'sellItem', 'showFill', 'sigRedo', 'status', 'take', 'toShow', 'toStore', 'toVan', 'toggleItemActive', 'unassign', 'userCreate', 'userNew', 'userReset', 'userSave', 'vanFix', 'webImpGo',
+  'saveSpecialRacks', 'sellItem', 'showFill', 'sigRedo', 'status', 'take', 'toShow', 'toStore', 'toVan', 'toggleItemActive', 'unassign', 'userCreate', 'userDel', 'userNew', 'userReset', 'userSave', 'vanFix', 'webImpGo',
   'posAdd', 'posMove', 'posDel', 'countAlsoHere', 'moreAdd', 'moreRm']);
 function actOk(a) {
   const r = W.u?.role;
@@ -5723,9 +5724,18 @@ function watchUsers() {
   W.usersUnsub = W.fs.collection('users').onSnapshot(qs => { W.users = qs.docs.map(d => ({ id: d.id, ...d.data() })); schedule(); }, e => console.warn('cuentas', e));
 }
 const pendingUsers = () => (W.users || []).filter(x => x.role === 'pending');
+const liveUsers = () => (W.users || []).filter(x => x.role !== 'del');   // las eliminadas no salen en la lista
+const sameMail = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+// La ficha del técnico apunta a su cuenta (así su teléfono abre su ruta). Con tech vacío, la cuenta deja de ser de un técnico.
+async function linkTech(uid, tech) {
+  const patch = { techs: {} };
+  for (const [tid, t] of Object.entries(cfg().techs || {})) if (t.userId === uid && tid !== tech) patch.techs[tid] = { userId: null };
+  if (tech && techById(tech)?.userId !== uid) patch.techs[tech] = { userId: uid };
+  if (Object.keys(patch.techs).length) await saveCfg(patch);
+}
 function usersCard() {
   if (W.u?.role !== 'admin') return '';
-  const L = (W.users || []).slice().sort((a, b) => (a.role === 'pending' ? 0 : 1) - (b.role === 'pending' ? 0 : 1) || String(a.name || a.email).localeCompare(String(b.name || b.email)));
+  const L = liveUsers().sort((a, b) => (a.role === 'pending' ? 0 : 1) - (b.role === 'pending' ? 0 : 1) || String(a.name || a.email).localeCompare(String(b.name || b.email)));
   return `<section class="card" id="cuentas">
     <h3>Cuentas del equipo</h3>
     <p class="small muted">Crea aquí la cuenta de cada persona y envíale sus datos para entrar. También puede crearla ella misma desde la pantalla de entrar; en ese caso queda esperando tu aprobación. Dirección de la app: <b>${esc(appUrl())}</b></p>
@@ -5734,7 +5744,7 @@ function usersCard() {
   </section>`;
 }
 ACT.userOpen = el => {
-  const x = (W.users || []).find(y => y.id === el.dataset.id); if (!x) return;
+  const x = liveUsers().find(y => y.id === el.dataset.id); if (!x) return;
   const roles = ['office', 'tech', 'seller', 'viewer', 'admin', 'off', 'pending'];
   pushModal(`<header class="sh-head"><div class="grow"><h3>${esc(x.name || x.email)}</h3><div class="small muted">${esc(x.email || '')}${x.created ? ' · cuenta creada ' + esc(fmtDateY(ymd(new Date(x.created)))) : ''}</div></div>${closeBtn}</header>
   <div class="sh-body">
@@ -5742,6 +5752,8 @@ ACT.userOpen = el => {
     <label class="field"><span>Acceso</span><select class="inp" id="us-role" data-ch="userRole">${roles.map(r => `<option value="${r}" ${x.role === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select></label>
     <label class="field" id="us-tech-f" ${x.role === 'tech' ? '' : 'hidden'}><span>¿Cuál técnico es?</span><select class="inp" id="us-tech"><option value="">Escoge…</option>${techs().map(t => `<option value="${esc(t.id)}" ${x.tech === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
     ${roleHelpHtml()}
+    ${x.role === 'admin' ? `<p class="small muted">${ADMIN_KEEP} Si alguien con este acceso ya no trabaja aquí, otro administrador le cambia el acceso.</p>`
+      : `<div><button class="btn danger sm" type="button" data-act="userDel" data-id="${esc(x.id)}">Eliminar cuenta</button></div>`}
   </div>
   <footer class="sh-foot"><button class="btn" type="button" data-act="userReset" data-id="${esc(x.id)}">Enviarle enlace de contraseña</button><span class="spacer"></span><button class="btn" type="button" data-act="closeModal">Cancelar</button><button class="btn primary" type="button" data-act="userSave" data-id="${esc(x.id)}">Guardar</button></footer>`);
 };
@@ -5754,20 +5766,56 @@ ACT.userReset = async el => {
 };
 CHG.userRole = el => { const f = document.getElementById('us-tech-f'); if (f) f.hidden = el.value !== 'tech'; };
 ACT.userSave = async el => {
-  const id = el.dataset.id; const x = (W.users || []).find(y => y.id === id); if (!x) return;
+  const id = el.dataset.id; const x = liveUsers().find(y => y.id === id); if (!x) { toast('Esa cuenta ya no está en la lista.', 'warn'); return; }
   const role = $('#us-role').value; const tech = role === 'tech' ? $('#us-tech').value : ''; const name = $('#us-name').value.trim();
   if (role === 'tech' && !tech) { toast('Escoge cuál técnico es.', 'warn'); return; }
   if (id === W.user?.uid && role !== 'admin' && !(W.users || []).some(y => y.id !== id && y.role === 'admin')) { toast('Tiene que quedar por lo menos un administrador.', 'warn'); return; }
   const ok = await run('Guardando…', async () => {
     await settle(W.fs.doc('users/' + id).update({ role, tech: tech || null, name: name || x.name || '', upd: nowIso(), by: W.user.uid }));
-    // La ficha del técnico apunta a su cuenta (así su teléfono abre su ruta).
-    const patch = { techs: {} };
-    for (const [tid, t] of Object.entries(cfg().techs || {})) if (t.userId === id && tid !== tech) patch.techs[tid] = { userId: null };
-    if (tech && techById(tech)?.userId !== id) patch.techs[tech] = { userId: id };
-    if (Object.keys(patch.techs).length) await saveCfg(patch);
+    await linkTech(id, tech);
   });
   if (ok) { popModal(null); toast(x.role === 'pending' && isStaffRole(role) ? 'Cuenta aprobada' : 'Cuenta guardada', 'ok'); }
 };
+/* Eliminar una cuenta: solo un administrador, y nunca la de un administrador (las reglas de Firestore tampoco lo dejan).
+   Firebase no deja que una página borre el email y la contraseña de otra persona. Por eso la ficha se queda marcada 'del':
+   pierde el acceso enseguida, no sale en la lista y, si esa persona vuelve a entrar, no aparece como cuenta nueva. */
+const ADMIN_KEEP = 'Las cuentas de administrador no se pueden eliminar.';
+ACT.userDel = async el => {
+  if (W.u?.role !== 'admin') { toast('Solo un administrador puede eliminar cuentas.', 'warn'); return; }
+  const x = liveUsers().find(y => y.id === el.dataset.id); if (!x) return;
+  if (x.role === 'admin') { toast(ADMIN_KEEP, 'warn'); return; }
+  if (!online()) { toast('Necesitas internet para eliminar cuentas.', 'warn'); return; }
+  if (!(await confirmDlg('Eliminar cuenta', `<p><b>${esc(x.name || x.email || 'Sin nombre')}</b>${x.name && x.email ? ` · ${esc(x.email)}` : ''} · ${esc(ROLE_LABEL[x.role] || '')}</p>
+    <p>Pierde el acceso enseguida, aunque tenga la app abierta, y sale de la lista de cuentas. Las ventas y los servicios que registró se quedan.</p>
+    <p class="small muted">Si después quieres que vuelva, toca "Crear una cuenta" y usa el mismo email.</p>`, 'Eliminar', true))) return;
+  const ref = W.fs.doc('users/' + x.id);
+  const ok = await run('Eliminando la cuenta…', async () => {
+    // Se mira la ficha del servidor en ese momento: si acaban de hacerla administrador en otro equipo, no se elimina.
+    await withTimeout(W.fs.runTransaction(async tx => {
+      const s = await tx.get(ref); if (!s.exists) return;
+      const d = s.data(); if (d.role === 'admin') throw E('user', ADMIN_KEEP);
+      tx.update(ref, { role: 'del', was: d.role || '', tech: null, delAt: nowIso(), upd: nowIso(), by: W.user.uid });
+    }), 15000).catch(e => { throw fbErr(e); });
+    await linkTech(x.id, '');
+  });
+  if (ok) { popModal(null); toast(`Cuenta eliminada: ${x.name || x.email}`, 'ok'); }
+};
+// Crear una cuenta con el email de una eliminada: se le devuelve el acceso (su email y contraseña siguen en Firebase).
+async function userRestore(x, { name, email, role, tech, mail }) {
+  const ok = await run('Devolviendo el acceso…', async () => {
+    await settle(W.fs.doc('users/' + x.id).update({ name, role, tech: tech || null, was: FV().delete(), delAt: FV().delete(), upd: nowIso(), by: W.user.uid }), 15000);
+    await linkTech(x.id, tech);
+  });
+  if (!ok) return;
+  let mailed = false;
+  if (mail) { try { await W.auth.sendPasswordResetEmail(email); mailed = true; } catch (e) { console.warn('email', e); } }
+  popModal(null);
+  S.copyText = `${name}, ya puedes entrar otra vez a la app de ${biz().name || 'la tienda'}.\nEntra en: ${appUrl()}\nEmail: ${email}\nUsa la contraseña que tenías. Si no la recuerdas, toca "Olvidé mi contraseña".`;
+  pushModal(`<header class="sh-head"><h3>Cuenta devuelta</h3>${closeBtn}</header>
+  <div class="sh-body"><p>Esa cuenta se había eliminado. <b>${esc(name)}</b> vuelve a entrar como <b>${esc(ROLE_LABEL[role])}</b>${tech ? ' (' + esc(techName(tech)) + ')' : ''} con el mismo email y <b>la contraseña que tenía antes</b>.</p>
+    <p class="small muted">${mailed ? `También le enviamos a ${esc(email)} un enlace para que escoja una contraseña nueva.` : 'Si no la recuerda, en la pantalla de entrar está "Olvidé mi contraseña".'}</p></div>
+  <footer class="sh-foot"><button class="btn" type="button" data-act="copyText">Copiar los datos</button><button class="btn primary" type="button" data-act="closeModal">Listo</button></footer>`, { small: true });
+}
 const appUrl = () => location.origin + location.pathname.replace(/index\.html$/, '');
 const tempPass = () => { const a = 'abcdefghjkmnpqrstuvwxyz'; return 'mas-' + (1000 + Math.floor(Math.random() * 9000)) + a[Math.floor(Math.random() * a.length)] + a[Math.floor(Math.random() * a.length)]; };
 ACT.userNew = () => {
@@ -5808,13 +5856,17 @@ ACT.userCreate = async () => {
     try { await sa.signOut(); } catch { /* nada */ }
   } catch (e) {
     busy(null); if (sec) sec.delete().catch(() => {});
+    const gone = e?.code === 'auth/email-already-in-use' ? (W.users || []).find(u => u.role === 'del' && sameMail(u.email, email)) : null;
+    if (gone) { await userRestore(gone, { name, email, role, tech, mail }); return; }
     toast(e?.code === 'auth/email-already-in-use' ? 'Ya hay una cuenta con ese email. Si es de alguien del equipo, búscala en la lista y dale acceso.' : String(e?.code || '').startsWith('auth/') ? authMsg(e) : errMsg(fbErr(e)), 'err');
     return;
   }
   sec.delete().catch(() => {});
   try {
     await settle(W.fs.doc('users/' + uid).update({ role, tech: tech || null, upd: nowIso(), by: W.user.uid }), 15000);
-    if (tech) { const patch = { techs: { [tech]: { userId: uid } } }; for (const [tid, t] of Object.entries(cfg().techs || {})) if (t.userId === uid && tid !== tech) patch.techs[tid] = { userId: null }; await saveCfg(patch); }
+    if (tech) await linkTech(uid, tech);
+    // Una eliminada con ese mismo email que ya se borró en Firebase: su ficha vieja no hace falta.
+    for (const u of (W.users || [])) if (u.role === 'del' && u.id !== uid && sameMail(u.email, email)) W.fs.doc('users/' + u.id).delete().catch(() => {});
   } catch (e) { busy(null); toast('La cuenta se creó, pero falta darle el acceso: ábrela en la lista y guárdala. ' + errMsg(e), 'err'); return; }
   let mailed = false;
   if (mail) { try { await W.auth.sendPasswordResetEmail(email); mailed = true; } catch (e) { console.warn('email', e); } }
@@ -5997,7 +6049,7 @@ function onRole() {
   const r = W.u?.role;
   if (!isStaffRole(r)) {
     if (W.started) W.revoked = true;
-    W.phase = r === 'off' ? 'off' : 'pending'; render(); return;
+    W.phase = r === 'off' || r === 'del' ? 'off' : 'pending'; render(); return;
   }
   if (W.revoked) { location.reload(); return; }   // le devolvieron el acceso: empieza de nuevo
   if (W.role0 && W.role0 !== r) { while (MS.length) popModal(null); S.ui.view = ''; }   // le cambiaron el acceso con la app abierta
@@ -6118,7 +6170,7 @@ function impPlan(data, name) {
     }
     if (coll === 'config' && id === 'main') {
       delete d.demo;
-      for (const t of Object.values(d.techs || {})) if (t && t.userId && !(W.users || []).some(x => x.id === t.userId)) t.userId = null;
+      for (const t of Object.values(d.techs || {})) if (t && t.userId && !liveUsers().some(x => x.id === t.userId)) t.userId = null;
     }
     if (coll === 'archivo') d = archToWeb(d);
     out.push([path, d]);

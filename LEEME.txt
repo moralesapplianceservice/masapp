@@ -75,7 +75,11 @@ protegidos por cuentas. Los datos iniciales van aparte en "MAS datos iniciales.j
     Sin acceso     para alguien que ya no trabaja ahí
 - En la computadora del counter, entra con la cuenta de vendedor (no con la de la oficina).
 - Si alguien olvida la contraseña: en la pantalla de entrar, "Olvidé mi contraseña" (llega un email).
-- Para borrar una cuenta por completo: Firebase > Authentication > Usuarios.
+- Para eliminar una cuenta: un administrador la abre en Ajustes > Cuentas del equipo y toca "Eliminar cuenta".
+  Pierde el acceso enseguida y sale de la lista; sus ventas y servicios se quedan. Las cuentas de
+  administrador no se pueden eliminar. Para que esa persona vuelva: "Crear una cuenta" con el mismo email.
+- El email de una cuenta eliminada sigue en Firebase, sin acceso a nada. Si hace falta borrarlo también:
+  Firebase > Security > Authentication > Users.
 
 
 6. Instalar en teléfonos, tabletas y computadoras
@@ -130,3 +134,5 @@ Cambios que piden volver a publicar las reglas
 - 22 dic 2026: cuentas de Vendedor y de Solo ver. Firestore > Reglas: borra lo que hay, pega TODO el
   contenido de firestore.rules de esta carpeta y toca Publicar. Sin las reglas nuevas, esas cuentas no
   pueden entrar a los datos (las demás siguen igual).
+- 22 dic 2026 (2): ni siquiera un administrador puede eliminar la cuenta de otro administrador. El botón
+  "Eliminar cuenta" ya lo impide en la app sin este cambio; con las reglas nuevas lo impide también Firestore.
