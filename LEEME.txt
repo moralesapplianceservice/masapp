@@ -68,8 +68,12 @@ protegidos por cuentas. Los datos iniciales van aparte en "MAS datos iniciales.j
 - Un administrador la aprueba en Ajustes > Cuentas del equipo, escogiendo el acceso:
     Oficina        ve y hace todo, menos aprobar cuentas
     Técnico        su ruta, las llamadas disponibles, su guagua y buscar piezas (hay que escoger cuál técnico es)
+    Vendedor       vende en el mostrador, busca artículos (precio y dónde están) y ve las ventas; no cambia
+                   el inventario, los racks, las llamadas ni los ajustes, y no hace devoluciones
+    Solo ver       ve todo (llamadas, rutas, inventario, ventas y reportes), pero no puede cambiar nada
     Administrador  como la oficina, y además aprueba cuentas
     Sin acceso     para alguien que ya no trabaja ahí
+- En la computadora del counter, entra con la cuenta de vendedor (no con la de la oficina).
 - Si alguien olvida la contraseña: en la pantalla de entrar, "Olvidé mi contraseña" (llega un email).
 - Para borrar una cuenta por completo: Firebase > Authentication > Usuarios.
 
@@ -119,3 +123,10 @@ hasta el día siguiente; no se cobra nada a menos que alguien active un plan de 
 - Los datos están en Firebase, no en Claude. La versión de Claude puede seguir abierta como prueba,
   pero lo que se registre allí no pasa solo a esta: para mudarlo, en la versión de Claude toca
   Ajustes > Datos > "Descargar respaldo completo" y carga ese archivo aquí en Ajustes.
+
+
+Cambios que piden volver a publicar las reglas
+----------------------------------------------
+- 22 dic 2026: cuentas de Vendedor y de Solo ver. Firestore > Reglas: borra lo que hay, pega TODO el
+  contenido de firestore.rules de esta carpeta y toca Publicar. Sin las reglas nuevas, esas cuentas no
+  pueden entrar a los datos (las demás siguen igual).

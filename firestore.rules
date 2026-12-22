@@ -1,6 +1,8 @@
 rules_version = '2';
 // Reglas de Firestore de la app de servicio e inventario.
 // Se pegan en Firebase > Firestore Database > Reglas, y se toca Publicar.
+// Accesos: admin y oficina (todo), técnico (todo lo del negocio), vendedor (lee todo y solo escribe
+// lo de una venta de mostrador), solo ver (lee todo y no escribe nada).
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
@@ -9,6 +11,8 @@ service cloud.firestore {
     function role() { return signedIn() && exists(userPath()) ? get(userPath()).data.role : 'none'; }
     function isAdmin() { return role() == 'admin'; }
     function isStaff() { return role() in ['admin', 'office', 'tech']; }
+    function canRead() { return role() in ['admin', 'office', 'tech', 'seller', 'viewer']; }
+    function isSeller() { return role() == 'seller'; }
 
     // La primera cuenta queda como dueña (administrador), en la misma operación que crea su ficha.
     match /owner/main {
@@ -30,9 +34,21 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // Todo lo del negocio: solo las cuentas aprobadas (oficina, técnicos y administradores).
+    // Todo lo del negocio: lo leen las cuentas aprobadas; lo cambian oficina, técnicos y administradores.
     match /{coll}/{rest=**} {
-      allow read, write: if !(coll in ['users', 'owner']) && isStaff();
+      allow read: if !(coll in ['users', 'owner']) && canRead();
+      allow write: if !(coll in ['users', 'owner']) && isStaff();
     }
+
+    // Vendedor (mostrador): solo lo que guarda una venta. La venta del día, su firma, la bitácora,
+    // el resumen del mes, el cliente, el número de factura y las existencias de lo vendido.
+    // No puede tocar las llamadas, los ajustes (racks, técnicos), los conteos ni las cuentas.
+    match /sales/{day} { allow create, update: if isSeller(); }
+    match /sigs/{id} { allow create: if isSeller(); }
+    match /moves/{day} { allow create, update: if isSeller(); }
+    match /stats/{month} { allow create, update: if isSeller(); }
+    match /customers/{ph} { allow create, update: if isSeller(); }
+    match /meta/counter { allow create, update: if isSeller(); }
+    match /inv/{pack} { allow update: if isSeller(); }
   }
 }
