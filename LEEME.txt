@@ -7,6 +7,9 @@ Qué hace
   estimado, firma del cliente y factura en PDF).
 - Inventario de piezas y equipos: búsqueda por número y por "cambios", rack, tablilla y otra localización,
   existencias en el almacén y en cada guagua, recibo de mercancía, conteos, reabastecer guaguas y análisis.
+- Pedido a suplidores (Inventario > Pedido): la lista de lo que van a pedir, en lugar de la libreta. Se añade
+  desde "Bajo mínimo", desde la ficha de un artículo o buscando, y se imprime o se envía. "Ya lo pedí" la
+  guarda con número y deja la lista en blanco; "Llegó la mercancía" la entra al inventario.
 - Ventas de mostrador y de equipos (con garantía), clientes por teléfono con su historial y el registro de
   servicios desde 2018, recordatorios y promociones.
 

@@ -317,6 +317,38 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14.5px}
 .est-row .est-name{grid-column:1/4;grid-row:2}
 @media (min-width:760px){.est-row{grid-template-columns:64px 150px 1fr 110px auto}.est-row .est-q,.est-row .est-sku,.est-row .est-name,.est-row .est-p,.est-row .est-x{grid-column:auto;grid-row:auto}}
 .po{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+/* Pedido a suplidores */
+.po-low{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.irow-w{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
+.irow-w:hover{border-color:var(--muted)}
+.irow-w>.irow{border:0;border-radius:0;background:transparent}
+.po-ctl{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 12px;min-height:55px;border-top:1px solid var(--line);font-size:14.5px}
+.po-ctl.in{background:var(--soft)}
+.po-in{color:var(--accent);display:inline-flex;align-items:center;gap:5px}
+.po-way{color:var(--ok)}
+.po-bar{position:sticky;bottom:calc(74px + env(safe-area-inset-bottom));z-index:6;display:flex;align-items:center;gap:8px;padding:8px 8px 8px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow)}
+.po-bar .grow{flex:1;min-width:0;line-height:1.25}
+@media (min-width:960px){.po-bar{bottom:16px}}
+.po-sec{gap:14px}
+.po-sec .po-find{position:sticky;top:calc(var(--top) + 8px);z-index:8}
+.po-find .search svg.i{left:14px}.po-find .inp{padding-left:44px}
+.po-more{padding:6px 10px}
+.po-g{display:flex;flex-direction:column;gap:8px}
+.po-gh{display:flex;align-items:center;gap:8px;min-height:36px;border-bottom:2px solid var(--line)}
+.po-gn{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}.po-gn b{font-size:17px;overflow-wrap:anywhere}
+.po-clr{margin-left:auto}
+.po-row{display:grid;grid-template:"n n x" auto "s q q" auto/minmax(0,1fr) auto 40px;gap:6px 8px;align-items:center;padding:8px 8px 10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);scroll-margin:150px 0 170px}
+@media (min-width:760px){.po-row{grid-template:"n s q x" auto/minmax(0,1fr) minmax(0,190px) auto 40px;gap:8px 14px;padding:8px 8px 8px 12px}}
+.po-row.flash{animation:posflash .9s ease-out}
+.po-n{grid-area:n;display:flex;flex-direction:column;gap:1px;min-width:0;padding:2px 0;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer}
+.po-n:disabled{cursor:default}
+.po-n .i-meta b{color:var(--ink)}.po-n .i-meta b.po-way{color:var(--ok)}
+.po-s{grid-area:s;justify-self:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;margin-left:-8px}
+.po-row .qty-step{grid-area:q;justify-self:end}
+.po-x{grid-area:x;justify-self:end;align-self:start}
+@media (min-width:760px){.po-x{align-self:center}}
+.po-empty{display:flex;flex-direction:column;align-items:center;gap:8px}
+.po-pick{display:flex;flex-direction:column}
 .rem{cursor:default}
 .rem-due{text-align:right}
 .pill.late{background:var(--crit-soft);color:var(--crit);border-color:transparent}
@@ -674,6 +706,7 @@ const S = {
   closed: new Map(),
   movesDocs: {},
   salesDocs: {},
+  po: null, poOpen: new Map(), poInc: new Map(),   // pedido en preparación, pedidos por llegar y lo que falta de cada artículo
   reminders: null,
   ai: false,
   profile: 'office',
@@ -687,6 +720,7 @@ const S = {
     salesDays: 1, sales: null, salesLoading: false, salesQ: '',
     custQ: '', custAll: null, custList: null, custLoading: false, custLoaded: false,
     statsMonths: 6, stats: null, statsLoading: false,
+    poQ: '', poHist: null,
   },
   count: null,
 };
@@ -1059,6 +1093,7 @@ function subscribe() {
   const soft = what => e => console.warn(what, e);
   db.doc('meta/importKey').onSnapshot(s => { IMP.key = s.exists ? s.data() : null; schedule(); }, soft('importKey'));
   db.doc('meta/import').onSnapshot(s => { IMP.st = s.exists ? s.data() : null; schedule(); }, soft('import'));
+  subscribePo(db);
 }
 const allReady = () => S.ready.cfg && S.ready.orders && S.ready.b.every(Boolean);
 function autoProfile() {
@@ -1214,7 +1249,7 @@ function vInicio() {
   const todayAll = allOrders().filter(o => o.date === today && o.status !== 'cancelada');
   const doneToday = allOrders().filter(o => o.status === 'completada' && o.t?.done && ymd(new Date(o.t.done)) === today);
   const cobrado = sum(doneToday, o => o.pay?.status === 'cobrado' ? num(o.pay.amount) : 0);
-  const low = lowItems('alm');
+  const low = lowItems('alm'); const lowPo = low.filter(it => poIn(it.id) > 0).length;
   const sToday = salesTodayList();
   const ventasTot = sum(sToday, x => num(x.total));
   const att = [];
@@ -1239,7 +1274,7 @@ function vInicio() {
     <a class="tile" href="#llamadas"><span class="t-label">Llamadas abiertas</span><span class="t-val">${open.length}</span><span class="t-sub">${pool.length} por asignar · ${pend.length} esperando pieza</span></a>
     <a class="tile" href="#rutas"><span class="t-label">Servicios hoy</span><span class="t-val">${todayAll.length}</span><span class="t-sub">${doneToday.length} completados · ${money(cobrado)} cobrado</span></a>
     <a class="tile" href="#ventas"><span class="t-label">Ventas de hoy</span><span class="t-val">${money(ventasTot).replace('.00', '')}</span><span class="t-sub">${sToday.length} ${sToday.length === 1 ? 'factura' : 'facturas'} de mostrador, con IVU</span></a>
-    <button class="tile ${low.length ? 'alert' : ''}" type="button" data-act="goLow"><span class="t-label">Bajo mínimo</span><span class="t-val">${low.length}</span><span class="t-sub">artículos en almacén</span></button>
+    <button class="tile ${low.length ? 'alert' : ''}" type="button" data-act="goLow"><span class="t-label">Bajo mínimo</span><span class="t-val">${low.length}</span><span class="t-sub">artículos en almacén${lowPo ? ` · ${lowPo} ya ${lowPo === 1 ? 'pedido' : 'pedidos'}` : ''}</span></button>
   </section>
   <section>
     <div class="sec-head"><h2>Hoy por técnico</h2><a class="btn ghost sm" href="#rutas">Ver rutas</a></div>
@@ -1441,8 +1476,9 @@ function vGuagua() {
 function vInventario() {
   if (!isOffice()) return invArticulos(isSeller() ? 'seller' : true);
   const tab = S.ui.invTab;
-  const tabs = [['articulos', 'Artículos'], ['analisis', 'Análisis de compras'], ['movimientos', 'Movimientos'], ['conteo', 'Conteo físico'], ['reabastecer', 'Reabastecer guaguas']];
-  const body = tab === 'movimientos' ? invMovimientos() : tab === 'conteo' ? invConteo() : tab === 'reabastecer' ? invReabastecer() : tab === 'analisis' ? invAnalisis() : invArticulos(false);
+  const nPo = poLive(S.po?.l).length;
+  const tabs = [['articulos', 'Artículos'], ['pedido', `Pedido${nPo ? ` <span class="c">${nPo}</span>` : ''}`], ['analisis', 'Análisis de compras'], ['movimientos', 'Movimientos'], ['conteo', 'Conteo físico'], ['reabastecer', 'Reabastecer guaguas']];
+  const body = tab === 'movimientos' ? invMovimientos() : tab === 'conteo' ? invConteo() : tab === 'reabastecer' ? invReabastecer() : tab === 'analisis' ? invAnalisis() : tab === 'pedido' ? invPedido() : invArticulos(false);
   return `
   <section class="sec-head"><h1>Inventario</h1>
     <div class="row-wrap">
@@ -1467,7 +1503,7 @@ function sqChips(it, focusLoc) {
   }).join('');
 }
 function invArticulos(tech) {
-  const u = S.ui; const L = locs();
+  const u = S.ui; const L = locs(); if (!tech) poSweep();
   let arr = searchItems(u.invQ, { type: u.invType, cat: u.invCat });
   if (u.invLoc) arr = arr.filter(it => isStocked(it) && qtyAt(it, u.invLoc) !== 0);
   if (u.invLow) arr = arr.filter(it => isStocked(it) && num(it.min) > 0 && qtyAt(it, 'alm') <= num(it.min));
@@ -1487,13 +1523,13 @@ function invArticulos(tech) {
     </div>
     ${!tech ? `<div class="row-wrap"><button class="btn sm" type="button" data-act="importOpen">${IC.file} Importar Excel</button><button class="btn sm" type="button" data-act="exportXlsx">Descargar Excel</button></div>` : ''}
   </section>
-  <p class="muted small">${total} ${total === 1 ? 'artículo' : 'artículos'}${total > shown.length ? `, se muestran ${shown.length}` : ''}</p>
-  <section class="list">${shown.map(it => `<button class="irow" type="button" data-act="openItem" data-id="${esc(it.id)}">
+  <div class="po-low"><p class="muted small">${total} ${total === 1 ? 'artículo' : 'artículos'}${total > shown.length ? `, se muestran ${shown.length}` : ''}</p>${!tech && u.invLow ? poAllBtn(arr) : ''}</div>
+  <section class="list">${shown.map(it => { const ctl = tech ? '' : poCtl(it); return `${ctl ? '<div class="irow-w">' : ''}<button class="irow" type="button" data-act="openItem" data-id="${esc(it.id)}">
       <div><div class="i-name">${esc(it.name)}</div><div class="i-meta">${it.sku ? `<span class="mono">${esc(it.sku)}</span> · ` : ''}${esc([ITEM_TYPES[it.type] || '', it.brand, it.cat, hasPos(it) ? '' : locTxt(it)].filter(Boolean).join(' · '))}${hasPos(it) ? ` · <span class="pos-txt">${esc(placesTxt(it))}</span>` : ''}${it.subs ? ' · Cambios: <span class="mono">' + esc(trunc(it.subs, 50)) + '</span>' : ''}${it.fits ? ' · Sirve para ' + esc(trunc(it.fits, 60)) : ''}</div></div>
       <div class="i-price">${money(it.price)}${it.unit && it.unit !== 'ud' ? `<div class="small muted">por ${esc(it.unit)}</div>` : ''}</div>
       <div class="stocks">${sqChips(it, u.invLoc)}</div>
-    </button>`).join('') || emptyMsg(nItems ? 'No hay artículos que coincidan con los filtros.' : 'El inventario está vacío. Importa el Excel o añade artículos.')}</section>
-  ${total > shown.length ? `<button class="btn" type="button" data-act="invMore">Mostrar más</button>` : ''}`;
+    </button>${ctl ? ctl + '</div>' : ''}`; }).join('') || emptyMsg(nItems ? 'No hay artículos que coincidan con los filtros.' : 'El inventario está vacío. Importa el Excel o añade artículos.')}</section>
+  ${total > shown.length ? `<button class="btn" type="button" data-act="invMore">Mostrar más</button>` : ''}${!tech && u.invLow ? poSeeBar() : ''}`;
 }
 function invMovimientos() {
   const u = S.ui; const today = ymd();
@@ -2432,9 +2468,9 @@ function itemStock(it, office) {
   return `<section id="it-stock"><h4>Existencia por ubicación</h4>
   <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ubicación</th><th class="n">Cantidad</th><th class="n">Mínimo</th></tr></thead><tbody>
   ${locs().map(l => { const q = qtyAt(it, l.id); const mn = l.kind === 'store' ? num(it.min) : l.kind === 'van' ? num(it.vanMin) : 0; return `<tr><td>${esc(l.name)}${techs().find(t => t.van === l.id) ? ` <span class="small muted">· ${esc(techs().find(t => t.van === l.id).name)}</span>` : ''}</td><td class="n ${q < 0 ? 'neg' : (mn && q <= mn) ? 'k-uso' : ''}"><b>${fq(q)}</b></td><td class="n muted">${mn ? fq(mn) : '—'}</td></tr>${l.id === STORE ? placesRows(it, office) : ''}`; }).join('')}
-  <tr><td><b>Total</b></td><td class="n"><b>${fq(qtyTotal(it))}</b></td><td></td></tr></tbody></table></div>
+  <tr><td><b>Total</b></td><td class="n"><b>${fq(qtyTotal(it))}</b></td><td></td></tr>${poCardRow(it)}</tbody></table></div>
   ${office ? `<div class="row-wrap">${placesBtns(it)}</div>` : ''}
-  <div class="row-wrap">${office ? `<button class="btn sm" type="button" data-act="move" data-k="entrada" data-item="${esc(it.id)}">${IC.in} Entrada</button><button class="btn sm" type="button" data-act="move" data-k="transfer" data-item="${esc(it.id)}">${IC.swap} Transferir</button><button class="btn sm" type="button" data-act="move" data-k="venta" data-item="${esc(it.id)}">${IC.cart} Vender</button><button class="btn sm" type="button" data-act="move" data-k="ajuste" data-item="${esc(it.id)}">Ajustar</button>${showLoc() ? `<button class="btn sm" type="button" data-act="toShow" data-id="${esc(it.id)}" ${qtyAt(it, 'alm') > 0 ? '' : 'disabled'}>Pasar a ${esc(showLoc().name)}</button>${qtyAt(it, showLoc().id) > 0 ? `<button class="btn sm" type="button" data-act="fromShow" data-id="${esc(it.id)}">De ${esc(showLoc().name)} al almacén</button>` : ''}` : ''}`
+  <div class="row-wrap">${office ? `<button class="btn sm" type="button" data-act="move" data-k="entrada" data-item="${esc(it.id)}">${IC.in} Entrada</button><button class="btn sm" type="button" data-act="move" data-k="transfer" data-item="${esc(it.id)}">${IC.swap} Transferir</button><button class="btn sm" type="button" data-act="move" data-k="venta" data-item="${esc(it.id)}">${IC.cart} Vender</button><button class="btn sm" type="button" data-act="move" data-k="ajuste" data-item="${esc(it.id)}">Ajustar</button>${poCardBtn(it)}${showLoc() ? `<button class="btn sm" type="button" data-act="toShow" data-id="${esc(it.id)}" ${qtyAt(it, 'alm') > 0 ? '' : 'disabled'}>Pasar a ${esc(showLoc().name)}</button>${qtyAt(it, showLoc().id) > 0 ? `<button class="btn sm" type="button" data-act="fromShow" data-id="${esc(it.id)}">De ${esc(showLoc().name)} al almacén</button>` : ''}` : ''}`
     : van ? `<button class="btn sm primary" type="button" data-act="toVan" data-id="${esc(it.id)}">${IC.swap} La tomé del almacén</button>${qtyAt(it, van) > 0 ? `<button class="btn sm" type="button" data-act="toStore" data-id="${esc(it.id)}">La devolví al almacén</button>` : ''}` : ''}
     <button class="btn ghost sm" type="button" data-act="itemHist" data-id="${esc(it.id)}">Ver movimientos (30 días)</button></div>
   <div id="it-hist">${today.length ? `<div class="small muted">Hoy: ${today.map(m => `${esc(MOVE_KINDS[m.k] || m.k)} ${fq(m.qty)}${m.ref ? ' (' + esc(m.ref) + ')' : ''}`).join(' · ')}</div>` : ''}</div></section>`;
@@ -2507,6 +2543,7 @@ function openMove(kind, preset = {}) {
   const V = vans();
   S.mv = { kind, from: 'alm', to: kind === 'transfer' ? (V[0]?.id || '') : 'alm', lines: [], cust: '', phone: '', pay: 'Efectivo', ivuOn: true, supplier: '', doc: '', reason: 'Corrección', updCost: true };
   if (preset.item) { const ln = newLine(preset.item); if (kind === 'ajuste') ln.real = fq(qtyAt(preset.item, S.mv.to)); S.mv.lines.push(ln); }
+  if (preset.po) Object.assign(S.mv, { po: preset.po, lines: preset.lines, supplier: preset.supplier || '' });   // llegó un pedido
   const titles = { entrada: 'Recibir mercancía', transfer: 'Transferir entre ubicaciones', venta: 'Registrar venta', ajuste: 'Ajustar existencia' };
   const btn = { entrada: 'Registrar entrada', transfer: 'Transferir', venta: 'Registrar venta', ajuste: 'Guardar ajuste' };
   const layer = pushModal(`<header class="sh-head"><h3>${titles[kind]}</h3>${closeBtn}</header><div class="sh-body" id="mv-body">${mvBody()}</div><footer class="sh-foot"><button class="btn" type="button" data-act="closeModal">Cancelar</button><button class="btn primary" type="button" data-act="mvSubmit">${btn[kind]}</button></footer>`, { wide: true, onClose: () => { if (S.mv && S.mv.layer === layer) S.mv = null; } });
@@ -2517,7 +2554,7 @@ function mvBody() {
   const locSel = (f, label) => `<label class="field"><span>${label}</span><select class="inp" id="mv-${f}" data-ch="mvField" data-f="${f}">${L.map(l => `<option value="${esc(l.id)}" ${mv[f] === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`;
   const txt = (f, label, extra = '') => `<label class="field"><span>${label}</span><input class="inp" id="mv-${f}" value="${esc(mv[f])}" data-in="mvField" data-f="${f}" ${extra}></label>`;
   let head = '';
-  if (k === 'entrada') head = `<div class="grid3">${locSel('to', 'Entra a')}${txt('supplier', 'Suplidor')}${txt('doc', 'Factura o conduce #')}</div><label class="chk"><input type="checkbox" id="mv-updCost" data-ch="mvField" data-f="updCost" ${mv.updCost ? 'checked' : ''}> Actualizar el costo de cada artículo con el de esta factura</label>`;
+  if (k === 'entrada') head = `${poMvNote(mv)}<div class="grid3">${locSel('to', 'Entra a')}${txt('supplier', 'Suplidor')}${txt('doc', 'Factura o conduce #')}</div><label class="chk"><input type="checkbox" id="mv-updCost" data-ch="mvField" data-f="updCost" ${mv.updCost ? 'checked' : ''}> Actualizar el costo de cada artículo con el de esta factura</label>`;
   if (k === 'transfer') head = `<div class="grid2">${locSel('from', 'Sale de')}${locSel('to', 'Entra a')}</div>`;
   if (k === 'venta') head = `<div class="grid3">${locSel('from', 'Sale de')}${txt('cust', 'Cliente (opcional)')}${txt('phone', 'Teléfono (opcional)', 'inputmode="tel"')}</div><div class="grid2"><label class="field"><span>Forma de pago</span><select class="inp" id="mv-pay" data-ch="mvField" data-f="pay">${PAY_METHODS.slice(0, 5).map(p => `<option ${mv.pay === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label><label class="chk" style="align-self:end"><input type="checkbox" id="mv-ivuOn" data-ch="mvField" data-f="ivuOn" ${mv.ivuOn ? 'checked' : ''}> Cobrar IVU (${esc(fq(ivuRates().st))}% estatal + ${esc(fq(ivuRates().mu))}% municipal)</label></div>`;
   if (k === 'ajuste') head = `<div class="grid2">${locSel('to', 'Ubicación')}<label class="field"><span>Razón</span><select class="inp" id="mv-reason" data-ch="mvField" data-f="reason">${ADJ_REASONS.map(r => `<option ${mv.reason === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label></div>`;
@@ -2569,7 +2606,7 @@ ACT.mvAdd = async () => {
   if (!it || S.mv !== mv) return;
   if (mv.lines.some(l => l.item === it.id)) { toast('Ese artículo ya está en la lista.', 'warn'); return; }
   const ln = newLine(it); if (mv.kind === 'ajuste') ln.real = fq(qtyAt(it, mv.to));
-  mv.lines.push(ln);
+  mv.lines.push(ln); mv.layer.querySelector('#mv-po')?.remove();
   mv.layer.querySelector('#mv-lines').innerHTML = mvLines();
   mv.layer.querySelector('#mv-totals').innerHTML = mvTotals();
   const f = mv.layer.querySelector(`#mv-${mv.kind === 'ajuste' ? 'real' : 'qty'}-${mv.lines.length - 1}`); if (f) { f.focus(); f.select?.(); }
@@ -2599,7 +2636,7 @@ ACT.mvSubmit = async () => {
     const ln = lines[i]; const it = ln.it; const q = r2(num(ln.qty)); const mid = uid(12);
     busy(`Guardando ${i + 1} de ${lines.length}…`, i / lines.length);
     try {
-      if (k === 'entrada') { const sers = it.type === 'producto' ? serList(ln.sers) : []; const extra = { recv: ymd(), ...(mv.updCost && num(ln.cost) > 0 ? { cost: r2(num(ln.cost)) } : {}), ...(sers.length ? { serials: serAdd(it.serials, sers) } : {}) }; const pid = mv.to === STORE ? linePos(it, ln.pos) : ''; await applyStock(it.id, { [mv.to]: q }, mid, extra, pid); moves.push(mkMove('entrada', it, q, { id: mid, to: mv.to, ref, cost: r2(num(ln.cost)), note: [mv.supplier ? 'Suplidor: ' + mv.supplier : '', sers.length ? 'Series: ' + sers.join(', ') : ''].filter(Boolean).join(' · ') })); }
+      if (k === 'entrada') { const sers = it.type === 'producto' ? serList(ln.sers) : []; const extra = { recv: ymd(), ...(mv.updCost && num(ln.cost) > 0 ? { cost: r2(num(ln.cost)) } : {}), ...(sers.length ? { serials: serAdd(it.serials, sers) } : {}) }; const pid = mv.to === STORE ? linePos(it, ln.pos) : ''; await applyStock(it.id, { [mv.to]: q }, mid, extra, pid); moves.push(mkMove('entrada', it, q, { id: mid, to: mv.to, ref, cost: r2(num(ln.cost)), note: [mv.supplier ? 'Suplidor: ' + mv.supplier : '', mv.po ? 'Pedido ' + (poGet(mv.po)?.ref || '') : '', sers.length ? 'Series: ' + sers.join(', ') : ''].filter(Boolean).join(' · ') })); }
       if (k === 'transfer') { const pid = mv.from === STORE || mv.to === STORE ? linePos(it, ln.pos) : ''; await applyStock(it.id, { [mv.from]: -q, [mv.to]: q }, mid, undefined, pid); moves.push(mkMove('transfer', it, q, { id: mid, from: mv.from, to: mv.to, note: pid ? (mv.from === STORE ? 'Del ' : 'Al ') + placeName(findPlace(it, pid)) : '' })); }
       if (k === 'venta') { if (isStocked(it)) await applyStock(it.id, { [mv.from]: -q }, mid); moves.push(mkMove('venta', it, q, { id: mid, from: isStocked(it) ? mv.from : null, ref, price: r2(num(ln.price)), note: mv.cust ? 'Cliente: ' + mv.cust : '' })); }
       if (k === 'ajuste') { const real = r2(num(ln.real)); const r = await setStock(it.id, mv.to, real, mid); const d = r.diff[mv.to] || 0; if (d) moves.push(mkMove('ajuste', it, d, { id: mid, to: mv.to, note: mv.reason })); }
@@ -2612,12 +2649,14 @@ ACT.mvSubmit = async () => {
     toast(`Se guardaron ${done.length} de ${lines.length}. Falló "${fail.ln.it.name}": ${errMsg(fail.e)}`, 'err');
     mv.lines = mv.lines.filter(l => !done.some(d => d.item === l.item));
     mv.layer.querySelector('#mv-lines').innerHTML = mvLines(); mv.layer.querySelector('#mv-totals').innerHTML = mvTotals();
+    if (mv.po && done.length) poApply(poAlloc(done, mv.po)).catch(e => console.warn('pedido', e));
     return;
   }
   const snap = { ...mv, lines: done };
   popModal(null);
   if (k === 'venta') saleReceipt(ref, snap);
-  else toast({ entrada: 'Entrada registrada', transfer: 'Transferencia registrada', ajuste: 'Ajuste guardado' }[k], 'ok');
+  else if (k === 'entrada') await poAfterIn(mv, done);
+  else toast({ transfer: 'Transferencia registrada', ajuste: 'Ajuste guardado' }[k], 'ok');
 };
 function saleText(ref, mv) {
   const b = biz(); const sub = r2(sum(mv.lines, l => num(l.qty) * num(l.price))); const ivu = mv.ivuOn ? ivuOf(sub) : 0;
@@ -3198,7 +3237,7 @@ ACT.exportXlsx = async () => {
   } catch (e) { busy(null); toast(e?.message || 'No se pudo preparar el archivo.', 'err'); }
 };
 /* Respaldo completo: todo lo que guarda la app, en un archivo que se puede volver a cargar (también en la versión web). */
-const BACKUP_COLLS = ['config', 'orders', 'moves', 'sales', 'stats', 'customers', 'reminders', 'sigs', 'counts', 'meta', 'archivo'];
+const BACKUP_COLLS = ['config', 'orders', 'moves', 'sales', 'stats', 'customers', 'reminders', 'sigs', 'counts', 'meta', 'archivo', 'pedidos'];
 async function allDocs(coll) { return (await call(() => S.db.collection(coll).limit(1000).get())).docs; }
 ACT.backupJson = async () => {
   if (!S.db) return;
@@ -4529,8 +4568,8 @@ function analysisRows() {
   const st = S.ui.stats; const days = S.ui.statsMonths * 30.4;
   return itemsArr().filter(it => it.active !== false && isStocked(it)).map(it => {
     const a = st.agg[it.id] || { q: 0, rev: 0, cost: 0 }; const stock = r2(qtyTotal(it)); const daily = a.q / days;
-    const need30 = Math.ceil(daily * 30); const target = Math.max(num(it.min), need30); const sug = Math.max(0, Math.ceil(target - stock));
-    return { it, q: r2(a.q), rev: r2(a.rev), profit: r2(a.rev - a.cost), stock, value: r2(Math.max(0, stock) * num(it.cost)), cover: daily > 0 ? Math.floor(stock / daily) : null, perMonth: r2(daily * 30.4), sug };
+    const need30 = Math.ceil(daily * 30); const target = Math.max(num(it.min), need30); const inc = poIn(it.id); const sug = Math.max(0, Math.ceil(r2(target - stock - inc)));
+    return { it, q: r2(a.q), rev: r2(a.rev), profit: r2(a.rev - a.cost), stock, value: r2(Math.max(0, stock) * num(it.cost)), cover: daily > 0 ? Math.floor(stock / daily) : null, perMonth: r2(daily * 30.4), inc, sug };
   });
 }
 function poText(sup, rows) {
@@ -4552,13 +4591,14 @@ function invAnalisis() {
   const bySup = {}; reorder.forEach(r => (bySup[r.it.supplier || 'Sin suplidor'] ||= []).push(r));
   const pend = [...S.orders.values()].filter(o => o.status === 'pend_pieza');
   const totalValue = sum(locs(), l => stockValue(l.id));
+  S.poSugs = Object.fromEntries(Object.entries(bySup).map(([s, rs]) => [s, rs.map(r => [r.it.id, r.sug])]));
   S.poTexts = Object.fromEntries(Object.entries(bySup).map(([s, rs]) => [s, poText(s, rs)]));
   return `${chips}
   <div class="vals"><div class="val">Ventas de piezas y equipos<b>${money(sum(rows, r => r.rev))}</b></div><div class="val">Ganancia bruta<b>${money(sum(rows, r => r.profit))}</b></div><div class="val">Valor del inventario hoy<b>${money(totalValue)}</b></div>${partial ? `<div class="val">Recibido hace más de un año<b class="${old.length ? 'neg' : ''}">${money(sum(old, r => r.value))}</b></div>` : `<div class="val">En piezas sin movimiento<b class="${slow.length ? 'neg' : ''}">${money(sum(slow, r => r.value))}</b></div>`}</div>
   ${partial ? `<p class="small muted">Las ventas y el uso de piezas cuentan desde el ${esc(fmtDateY(goLive))}, cuando se cargó el inventario. Los cálculos de ${u.statsMonths} meses se completan con el uso.</p>` : ''}
-  <section class="card"><h3>Por pedir</h3><p class="small muted">Para cubrir unos 30 días de venta según lo vendido en ${u.statsMonths} meses, sin bajar del mínimo. Cuenta lo que hay en el almacén y en las guaguas.</p>
-    ${Object.entries(bySup).map(([sup, rs]) => `<div class="po"><div class="sec-head"><b>${esc(sup)}</b><div class="row-wrap"><button class="btn sm" type="button" data-act="poCopy" data-sup="${esc(sup)}">Copiar pedido</button><a class="btn sm" href="${esc('https://wa.me/?text=' + encodeURIComponent(S.poTexts[sup]))}" target="_blank" rel="noopener">${IC.chat} WhatsApp</a></div></div>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Artículo</th><th class="n">Hay</th><th class="n">Mín.</th><th class="n">Se vende al mes</th><th class="n">Pedir</th></tr></thead><tbody>${rs.map(r => `<tr><td class="nm"><b>${esc(r.it.name)}</b><div class="small muted mono">${esc(r.it.sku || '')}</div></td><td class="n">${fq(r.stock)}</td><td class="n">${fq(num(r.it.min))}</td><td class="n">${fq(r.perMonth)}</td><td class="n"><b>${fq(r.sug)}</b></td></tr>`).join('')}</tbody></table></div></div>`).join('') || emptyMsg('No hace falta pedir nada por ahora.')}
+  <section class="card"><h3>Por pedir</h3><p class="small muted">Para cubrir unos 30 días de venta según lo vendido en ${u.statsMonths} meses, sin bajar del mínimo. Cuenta lo que hay en el almacén y en las guaguas, y lo que ya está pedido.</p>
+    ${Object.entries(bySup).map(([sup, rs]) => `<div class="po"><div class="sec-head"><b>${esc(sup)}</b><div class="row-wrap">${canPo() ? `<button class="btn sm primary" type="button" data-act="poFromSug" data-sup="${esc(sup)}">Pasar al pedido</button>` : ''}<button class="btn sm" type="button" data-act="poCopy" data-sup="${esc(sup)}">Copiar</button><a class="btn sm" href="${esc('https://wa.me/?text=' + encodeURIComponent(S.poTexts[sup]))}" target="_blank" rel="noopener">${IC.chat} WhatsApp</a></div></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Artículo</th><th class="n">Hay</th><th class="n">Mín.</th><th class="n">Se vende al mes</th><th class="n">Pedir</th></tr></thead><tbody>${rs.map(r => `<tr><td class="nm"><b>${esc(r.it.name)}</b><div class="small muted mono">${esc(r.it.sku || '')}</div></td><td class="n">${fq(r.stock)}${r.inc ? `<div class="small po-way">+${fq(r.inc)} pedidas</div>` : ''}</td><td class="n">${fq(num(r.it.min))}</td><td class="n">${fq(r.perMonth)}</td><td class="n"><b>${fq(r.sug)}</b></td></tr>`).join('')}</tbody></table></div></div>`).join('') || emptyMsg('No hace falta pedir nada por ahora.')}
   </section>
   <section class="card"><h3>Más vendidos</h3>
     ${top.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Artículo</th><th class="n">Vendidas</th><th class="n">Ventas</th><th class="n">Hay</th><th class="n">Alcanza</th></tr></thead><tbody>${top.map(r => `<tr><td class="nm"><b>${esc(r.it.name)}</b><div class="small muted mono">${esc(r.it.sku || '')}</div></td><td class="n">${fq(r.q)}</td><td class="n">${money(r.rev)}</td><td class="n">${fq(r.stock)}</td><td class="n ${r.cover != null && r.cover < 15 ? 'neg' : ''}">${r.cover == null ? '—' : r.cover + ' días'}</td></tr>`).join('')}</tbody></table></div>` : emptyMsg('Todavía no hay ventas registradas en este periodo.')}
@@ -4596,12 +4636,13 @@ Tono amigable y local, en español de Puerto Rico, máximo 60 palabras; puedes u
 
 /* ---------- Más (menú del teléfono) ---------- */
 function vMas() {
-  const it = (href, act, t, s, ic) => href ? `<a class="irow" href="${href}" style="text-decoration:none"><div class="row-wrap">${ic}<div><div class="i-name">${t}</div><div class="i-meta">${s}</div></div></div><span class="muted">${IC.right}</span></a>` : `<button class="irow" type="button" data-act="${act}"><div class="row-wrap">${ic}<div><div class="i-name">${t}</div><div class="i-meta">${s}</div></div></div><span class="muted">${IC.right}</span></button>`;
+  const it = (href, act, t, s, ic) => href ? `<a class="irow" href="${href}" style="text-decoration:none"><div class="row-wrap" style="flex-wrap:nowrap">${ic}<div><div class="i-name">${t}</div><div class="i-meta">${s}</div></div></div><span class="muted">${IC.right}</span></a>` : `<button class="irow" type="button" data-act="${act}"><div class="row-wrap" style="flex-wrap:nowrap">${ic}<div><div class="i-name">${t}</div><div class="i-meta">${s}</div></div></div><span class="muted">${IC.right}</span></button>`;
   const due = dueReminders().length;
   return `<section><h1>Más</h1></section><section class="list">
     ${it('#reportes', '', 'Reportes', 'Resultados por mes y por técnico, ganancia, IVU y cuentas por cobrar', IC.chart)}
     ${it('#clientes', '', 'Clientes', 'Busca clientes y mira su historial de servicios y compras', IC.user)}
     ${it('#recordatorios', '', 'Recordatorios' + (due ? ` <span class="pill st-pieza">${due} pronto</span>` : ''), 'Patentes, CRIM, suplidores y tareas del año', IC.bell)}
+    ${it('', 'goPedido', 'Pedido a suplidores' + (poLive(S.po?.l).length ? ` <span class="pill">${poLive(S.po?.l).length}</span>` : ''), 'Lo que van a pedir, para imprimir o enviar', IC.list)}
     ${it('', 'goAnalisis', 'Análisis de compras', 'Más vendidos, piezas lentas y qué pedir', IC.box)}
     ${it('#ajustes', '', 'Ajustes', 'Negocio, técnicos, guaguas, tarifas de visita y garantías', IC.gear)}
   </section>`;
@@ -5285,6 +5326,458 @@ function starPrint(x) {
 }
 
 /* =====================================================================
+   Pedido a suplidores: la lista de lo que se va a pedir (en lugar de la libreta)
+   - En preparación: pedidos/borrador = { l: { llave: { item, sku, name, brand, q, sup, at, by } }, note, upd }.
+     Es una sola lista para toda la oficina. La llave es el id del artículo, o x… si no está en el inventario.
+   - Ya pedidos: pedidos/{id} = { no, ref, at, by, byName, sup, note, l: { llave: { …, q, rec, i } }, st: 'pedido' | 'recibido' }.
+     Hasta que llega, el artículo dice "Pedidas N, sin llegar", para no pedir lo mismo dos veces.
+   ===================================================================== */
+const PO_DRAFT = 'pedidos/borrador';
+const canPo = () => isOffice() && !S.ro;
+function subscribePo(db) {
+  const paint = () => { if (['inicio', 'inventario'].includes(currentView())) schedule(); };   // las otras pantallas no lo usan
+  const soft = e => { console.warn('pedido', e); S.poErr = true; paint(); };
+  db.doc(PO_DRAFT).onSnapshot(s => { S.po = s.exists ? s.data() : {}; paint(); }, soft);
+  db.collection('pedidos').where('st', '==', 'pedido').onSnapshot(qs => {
+    for (const ch of qs.docChanges()) { if (ch.type === 'removed') S.poOpen.delete(ch.doc.id); else S.poOpen.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); }
+    S.poInc = new Map();
+    for (const o of S.poOpen.values()) for (const v of Object.values(o.l || {})) { const n = v?.item ? r2(num(v.q) - num(v.rec)) : 0; if (n > 0) S.poInc.set(v.item, r2((S.poInc.get(v.item) || 0) + n)); }
+    paint();
+  }, soft);
+}
+
+/* ---------- Guardar (la versión web lo hace con set/merge y en una sola operación) ---------- */
+async function poSave(patch) {
+  const ref = S.db.doc(PO_DRAFT);
+  try { await call(() => ref.update(patch)); }
+  catch (e) { if (e?.code !== 'invalid_argument') throw e; await call(() => ref.set({ l: {}, ...patch })); }
+}
+async function poCommit(docs, keys, clearNote) {
+  for (const [id, d] of docs) await call(() => S.db.doc('pedidos/' + id).set(d));
+  await delMapKeys(PO_DRAFT, 'l', keys);
+  if (clearNote && S.po?.note) await poSave({ note: '' });
+}
+// Las cantidades y la nota se escriben de corrido: aquí se guardan un momento después de la última tecla.
+const poEd = {};   // { llave: { t: lo escrito, dirty: falta guardarlo } }
+let poNt = null, poT = 0;
+const poFocus = id => document.activeElement?.id === id;
+// Una cantidad de verdad (no un código leído con el escáner en el cuadro de la cantidad)
+const poNum = t => { const n = r2(num(t)); return n > 0 && n < 1e5 && !/[a-z]/i.test(String(t)) ? n : 0; };
+const poTxt = (k, v) => { const e = poEd[k]; return e && (e.dirty || poFocus('po-q-' + k)) ? e.t : fq(num(v.q)); };
+const poQ = (k, v) => poNum(poTxt(k, v)) || r2(num(v.q));
+const poNote = () => poNt && (poNt.dirty || poFocus('po-note')) ? poNt.t : String(S.po?.note || '');
+function poSweep() { for (const k of Object.keys(poEd)) if (!poEd[k].dirty && !poFocus('po-q-' + k)) delete poEd[k]; if (poNt && !poNt.dirty && !poFocus('po-note')) poNt = null; }
+const poLater = () => { clearTimeout(poT); poT = setTimeout(poFlush, 700); };
+const poType = (k, t) => { poEd[k] = { t, dirty: true }; poLater(); };
+async function poFlush() {
+  clearTimeout(poT);
+  const sent = Object.entries(poEd).filter(([, e]) => e.dirty).map(([k, e]) => [k, e.t]); const l = {};
+  for (const [k, t] of sent) { const n = poNum(t); const v = poLn(k); if (v && n && n !== num(v.q)) l[k] = { q: n }; }
+  const nt = poNt?.dirty ? poNt.t : null; const patch = {};
+  if (Object.keys(l).length) patch.l = l;
+  if (nt != null && nt !== String(S.po?.note || '')) patch.note = nt;
+  if (S.db && !S.ro && Object.keys(patch).length) {
+    try { await poSave({ ...patch, upd: nowIso() }); } catch (e) { console.warn(e); toast('No se pudo guardar el pedido: ' + errMsg(e), 'err'); }
+  }
+  for (const [k, t] of sent) if (poEd[k]?.t === t) poEd[k].dirty = false;
+  if (nt != null && poNt?.t === nt) poNt.dirty = false;
+}
+window.addEventListener('pagehide', () => { poFlush(); });
+
+/* ---------- Datos ---------- */
+const poLn = k => { const v = S.po?.l?.[k]; return v && (v.item || v.name) ? v : null; };
+const poHas = k => !!poLn(k);
+const poIn = id => S.poInc.get(id) || 0;   // pedidas que no han llegado
+const isLow = it => it.active !== false && isStocked(it) && num(it.min) > 0 && qtyAt(it, STORE) <= num(it.min);
+// Lo que falta para llegar al mínimo, contando lo que ya se pidió
+const poNeed = it => Math.ceil(r2(num(it.min) - qtyAt(it, STORE) - poIn(it.id)));
+const poSug = it => Math.max(1, poNeed(it));
+const poCovered = it => poIn(it.id) > 0 && poNeed(it) <= 0;
+const poN = n => `${fmtN(n)} ${n === 1 ? 'artículo' : 'artículos'}`;
+const poUnit = it => it?.unit && it.unit !== 'ud' ? it.unit : '';
+const poQu = x => fq(x.q) + (x.unit ? ' ' + x.unit : '');
+const poLive = m => Object.entries(m || {}).filter(([, v]) => v && typeof v === 'object' && (v.item || v.name));
+// Las líneas de la lista en preparación, en el orden en que se añadieron y con los datos al día del inventario
+function poLines() {
+  return poLive(S.po?.l).map(([k, v]) => {
+    const it = v.item ? S.items.get(v.item) || null : null;
+    return { k, it, item: v.item || null, name: it?.name || v.name || 'Artículo', sku: String((it ? it.sku : v.sku) || ''), brand: String((it ? it.brand : v.brand) || ''), unit: poUnit(it), sup: String(v.sup ?? it?.supplier ?? '').trim(), q: poQ(k, v), txt: poTxt(k, v), at: String(v.at || '') };
+  }).sort((a, b) => a.at.localeCompare(b.at) || natCmp(a.name, b.name));
+}
+// Por suplidor, si se sabe; lo que no tiene va al final
+function poGroups(L) {
+  const m = new Map();
+  for (const x of L) { const g = norm(x.sup || ''); if (!m.has(g)) m.set(g, { g, sup: x.sup || '', L: [] }); m.get(g).L.push(x); }
+  return [...m.values()].sort((a, b) => !a.g - !b.g || natCmp(a.sup, b.sup));
+}
+// Un pedido hecho: sus líneas y lo que falta de cada una
+const poGet = id => S.poOpen.get(id) || (Array.isArray(S.ui.poHist) ? S.ui.poHist.find(o => o.id === id) : null) || null;
+function poRows(o) {
+  return poLive(o?.l).map(([k, v]) => ({ k, it: v.item ? S.items.get(v.item) || null : null, item: v.item || null, name: v.name || S.items.get(v.item)?.name || 'Artículo', sku: String(v.sku || ''), brand: String(v.brand || ''), unit: v.unit || '', q: r2(num(v.q)), rec: r2(num(v.rec)), left: Math.max(0, r2(num(v.q) - num(v.rec))), i: num(v.i) })).sort((a, b) => a.i - b.i);
+}
+function poState(o) {
+  const R = poRows(o); const left = R.some(x => x.left > 0), got = R.some(x => x.rec > 0);
+  if (o.st !== 'pedido') return left ? ['Cerrado', ''] : ['Recibido', 'st-ok'];
+  return got ? ['Llegó una parte', 'st-sitio'] : ['Por llegar', 'st-pieza'];
+}
+const knownSups = () => { const m = new Map(); for (const s of [...itemsArr().map(it => it.supplier), ...[...S.poOpen.values()].map(o => o.sup), ...poLive(S.po?.l).map(([, v]) => v.sup)]) { const t = String(s || '').trim(); if (t && !m.has(norm(t))) m.set(norm(t), t); } return [...m.values()].sort(natCmp); };
+const supList = () => `<datalist id="dl-sups">${knownSups().map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>`;
+
+/* ---------- En la lista de artículos: pasar una pieza al pedido ---------- */
+const poStepper = (k, v, name, min1) => `<div class="qty-step"><button class="icon-btn" type="button" data-act="poStep" data-k="${esc(k)}" data-d="-1" ${min1 ? 'data-m="1"' : ''} aria-label="Uno menos" ${min1 && poQ(k, v) <= 1 ? 'disabled' : ''}>−</button><input class="inp" id="po-q-${esc(k)}" inputmode="decimal" value="${esc(poTxt(k, v))}" data-in="poQty" data-ch="poQty" data-k="${esc(k)}" autocomplete="off" aria-label="Cantidad a pedir de ${esc(name)}"><button class="icon-btn" type="button" data-act="poStep" data-k="${esc(k)}" data-d="1" aria-label="Uno más">+</button></div>`;
+function poCtl(it) {
+  const v = poLn(it.id); const inc = poIn(it.id);
+  if (!isStocked(it) || !(v || inc || isLow(it))) return '';
+  const info = [num(it.min) ? `Mínimo ${fq(num(it.min))}` : '', inc ? `<b class="po-way">Pedidas ${fq(inc)}, sin llegar</b>` : ''].filter(Boolean).join(' · ');
+  if (v) return `<div class="po-ctl in"><div><b class="po-in">${IC.check} En el pedido${canPo() ? '' : `: ${fq(num(v.q))}`}</b>${info ? `<div class="small muted">${info}</div>` : ''}</div>${canPo() ? poStepper(it.id, v, it.name) : ''}</div>`;
+  return `<div class="po-ctl"><div class="muted">${info}</div>${canPo() ? `<button class="btn sm" type="button" data-act="poAdd" data-id="${esc(it.id)}">${IC.plus} ${poCovered(it) ? 'Pedir más' : `Pedir ${fq(poSug(it))}`}</button>` : ''}</div>`;
+}
+// Encima de la lista de "Bajo mínimo": pasar de una vez los que faltan
+function poAllBtn(arr) {
+  if (!canPo()) return '';
+  S.poAll = arr.filter(it => isLow(it) && !poHas(it.id) && !poCovered(it)).map(it => it.id); const n = S.poAll.length;
+  return n > 1 ? `<button class="btn sm" type="button" data-act="poAll">Añadir ${n === arr.length ? 'todos' : 'los demás'} al pedido (${fmtN(n)})</button>` : '';
+}
+function poSeeBar() {
+  const n = poLive(S.po?.l).length; if (!n) return '';
+  return `<div class="po-bar"><div class="grow"><b>${poN(n)}</b> en el pedido</div><button class="btn primary" type="button" data-act="goPedido">Ver pedido</button></div>`;
+}
+ACT.goPedido = () => { S.ui.invTab = 'pedido'; if (location.hash !== '#inventario') location.hash = '#inventario'; else schedule(); window.scrollTo(0, 0); };
+const poEntry = (it, q, at) => ({ item: it.id, sku: it.sku || '', name: it.name || '', brand: it.brand || '', q: r2(q), at, by: meName() || S.profile });
+let poJust = { k: '', t: 0 };
+function poPut(list) {
+  const t0 = Date.now(); const l = {};
+  list.forEach(([it, q], i) => { delete poEd[it.id]; l[it.id] = poHas(it.id) ? { q: r2(q) } : poEntry(it, q, new Date(t0 + i).toISOString()); });
+  if (list.length === 1) poJust = { k: list[0][0].id, t: t0 };
+  return quiet(() => poSave({ l, upd: nowIso() }));
+}
+const poDrop = keys => { keys.forEach(k => delete poEd[k]); return quiet(() => delMapKeys(PO_DRAFT, 'l', keys)); };
+ACT.poAdd = el => { const it = S.items.get(el.dataset.id); if (it && !poHas(it.id)) return poPut([[it, poSug(it)]]); };
+ACT.poAll = async () => {
+  const L = (S.poAll || []).map(id => S.items.get(id)).filter(it => it && !poHas(it.id)); if (!L.length || !guard()) return;
+  if (L.length > 30 && !(await confirmDlg('Añadir todos al pedido', `<p>Se añaden <b>${poN(L.length)}</b> con lo que falta para llegar al mínimo de cada uno. Después puedes cambiar las cantidades o quitar los que no van.</p>`, 'Añadirlos'))) return;
+  return poPut(L.map(it => [it, poSug(it)]));
+};
+ACT.poStep = el => {
+  const k = el.dataset.k; const v = poLn(k); if (!v || !guard()) return;
+  if (poJust.k === k && Date.now() - poJust.t < 400) return;   // un segundo toque sin querer sobre "Pedir"
+  const q = r2(poQ(k, v) + num(el.dataset.d));
+  if (q <= 0) return el.dataset.m ? undefined : poDrop([k]);   // en la pestaña Pedido se quita con la x
+  poType(k, fq(q)); schedule();
+};
+INP.poQty = el => { poType(el.dataset.k, el.value); poLinks(); };
+CHG.poQty = el => { const k = el.dataset.k; const v = poLn(k); if (v && !poNum(el.value)) { delete poEd[k]; el.value = fq(num(v.q)); } };
+// Desde la ficha del artículo
+const poCardBtn = it => canPo() && it.active !== false ? `<button class="btn sm" type="button" data-act="poAsk" data-id="${esc(it.id)}">${IC.list} ${poHas(it.id) ? `En el pedido: ${fq(poQ(it.id, S.po.l[it.id]))}` : 'Pedir'}</button>` : '';
+function poCardRow(it) {
+  const n = poIn(it.id); if (!n) return '';
+  const refs = [...S.poOpen.values()].filter(o => poRows(o).some(x => x.item === it.id && x.left > 0)).sort((a, b) => String(a.at).localeCompare(String(b.at))).map(o => `${o.ref} del ${fmtDone(o.at)}`);
+  return `<tr><td>Pedidas, sin llegar <span class="small muted">· ${esc(refs.join(', '))}</span></td><td class="n"><b>${fq(n)}</b></td><td></td></tr>`;
+}
+ACT.poAsk = async el => {
+  const it = S.items.get(el.dataset.id); if (!it || !guard()) return;
+  const has = poHas(it.id); const inc = poIn(it.id);
+  const q = await formDlg(has ? 'Cambiar la cantidad' : 'Añadir al pedido', `<p><b>${esc(it.name)}</b>${it.sku ? ` <span class="mono muted">${esc(it.sku)}</span>` : ''}</p>
+    <p class="small muted">Hay ${fq(qtyAt(it, STORE))} en ${esc(locName(STORE))}${num(it.min) ? ` · mínimo ${fq(num(it.min))}` : ''}${inc ? ` · pedidas ${fq(inc)}, sin llegar` : ''}</p>
+    <label class="field"><span>Cantidad a pedir${poUnit(it) ? ` (${esc(it.unit)})` : ''}</span><input class="inp" id="po-ask" inputmode="decimal" value="${esc(fq(has ? poQ(it.id, S.po.l[it.id]) : isLow(it) ? poSug(it) : 1))}" autocomplete="off" autofocus></label>`, has ? 'Guardar' : 'Añadir', L => { const n = r2(num($('#po-ask', L).value)); if (n <= 0) { toast('Escribe una cantidad mayor que cero.', 'warn'); return false; } return n; });
+  if (q == null) return;
+  if (await poPut([[it, q]])) { toast(`En el pedido: ${fq(q)} × ${it.name}`, 'ok'); refreshItemCard(it.id); }
+};
+// Desde Análisis de compras > Por pedir
+ACT.poFromSug = async el => {
+  const R = (S.poSugs?.[el.dataset.sup] || []).map(([id, q]) => [S.items.get(id), q]).filter(([it]) => it); const L = R.filter(([it]) => !poHas(it.id));
+  if (!L.length) { toast('Todos estos ya están en el pedido.'); return; }
+  if (await poPut(L)) toast(`${poN(L.length)} en el pedido${L.length < R.length ? '; los demás ya estaban' : ''}`, 'ok');
+};
+
+/* ---------- Pestaña Pedido ---------- */
+function invPedido() {
+  poSweep();
+  const can = canPo();
+  if (!S.po) return S.poErr ? emptyMsg('No se pudo cargar el pedido. Revisa el internet y abre la app otra vez.') : '<p class="muted">Cargando el pedido…</p>';
+  const L = poLines(); const G = poGroups(L); const named = G.some(g => g.sup);
+  const low = lowItems(STORE).filter(it => !poHas(it.id) && !poCovered(it)).length;
+  const cost = r2(sum(L, x => x.q * num(x.it?.cost))); const noCost = L.filter(x => !num(x.it?.cost)).length;
+  const lowBtn = low ? `<button class="btn sm" type="button" data-act="goLow">Ver bajo mínimo (${fmtN(low)})</button>` : '';
+  return `<section class="po-sec">
+    <div class="sec-head"><div><h3>Pedido en preparación</h3><p class="small muted">Se guarda solo y lo ve toda la oficina.</p></div>${L.length ? lowBtn : ''}</div>
+    ${can ? `<div class="pos-search po-find"><label class="search">${IC.search}<input class="inp" id="po-find" type="search" placeholder="Añadir pieza: nombre, código o marca" value="${esc(S.ui.poQ)}" data-in="poFind" autocomplete="off" enterkeyhint="search"></label><div class="pos-res" id="po-res">${poResHtml()}</div></div>` : ''}
+    ${L.length ? G.map(g => `<div class="po-g">${named ? `<div class="po-gh"><div class="po-gn"><b>${esc(g.sup || 'Sin suplidor')}</b><span class="small muted">${poN(g.L.length)}</span></div>${G.length > 1 ? `<button class="btn ghost sm" type="button" data-act="poPrint" data-g="${esc(g.g)}">Imprimir</button>${poWaBtn({ g: g.g }, 'ghost sm')}` : ''}</div>` : ''}${g.L.map(x => poRowHtml(x, can)).join('')}</div>`).join('')
+      : `<div class="empty po-empty"><p><b>La lista está en blanco.</b></p><p>${can ? 'Busca arriba lo que vas a pedir o escógelo de los artículos bajo el mínimo.' : 'No hay nada en preparación.'}</p>${can ? lowBtn : ''}</div>`}
+    ${L.length ? `${can ? `<label class="field"><span>Nota para el pedido (opcional)</span><input class="inp" id="po-note" value="${esc(poNote())}" data-in="poNote" autocomplete="off"></label>` : poNote() ? `<p class="small"><b>Nota:</b> ${esc(poNote())}</p>` : ''}
+    ${cost ? `<p class="small muted">Costo aproximado: <b>${money(cost)}</b>${noCost ? `, sin contar ${noCost === 1 ? 'el que no tiene' : `los ${fmtN(noCost)} que no tienen`} costo anotado` : ''}. No sale en la hoja.</p>` : ''}
+    <div class="row-wrap"><button class="btn sm" type="button" data-act="poPdf">${IC.file} PDF</button>${poWaBtn({}, 'sm')}<button class="btn sm" type="button" data-act="poCopyTxt">Copiar</button>${can ? '<button class="btn ghost sm po-clr" type="button" data-act="poClear">Vaciar</button>' : ''}</div>
+    <div class="po-bar"><div class="grow"><b>${poN(L.length)}</b></div><button class="btn primary" type="button" data-act="poPrint">${IC.print} Imprimir</button>${can ? `<button class="btn" type="button" data-act="poPlace">Ya lo pedí</button>` : ''}</div>` : ''}
+  </section>${poDoneHtml()}`;
+}
+function poRowHtml(x, can) {
+  const v = S.po.l[x.k]; const inc = x.item ? poIn(x.item) : 0; const fl = poFl && poFl.k === x.k && Date.now() - poFl.t < 1200;
+  const meta = [x.sku ? `<span class="mono">${esc(x.sku)}</span>` : '', esc(x.brand)].filter(Boolean).join(' · ');
+  const have = x.it ? [`Hay <b>${fq(qtyAt(x.it, STORE))}</b>`, num(x.it.min) ? `mínimo ${fq(num(x.it.min))}` : '', inc ? `<b class="po-way">pedidas ${fq(inc)}, sin llegar</b>` : ''].filter(Boolean).join(' · ') : 'No está en el inventario';
+  return `<div class="po-row ${fl ? 'flash' : ''}" id="po-row-${esc(x.k)}">
+    <button class="po-n" type="button" ${x.it ? `data-act="openItem" data-id="${esc(x.item)}"` : can ? `data-act="poEdit" data-k="${esc(x.k)}"` : 'disabled'}><span class="i-name">${esc(x.name)}</span>${meta ? `<span class="i-meta">${meta}</span>` : ''}<span class="i-meta">${have}</span></button>
+    ${can ? `<button class="btn ghost sm po-s" type="button" data-act="poSup" data-k="${esc(x.k)}" aria-label="Suplidor de ${esc(x.name)}${x.sup ? ': ' + esc(x.sup) : ''}">${x.sup ? esc(x.sup) : '+ Suplidor'}</button>${poStepper(x.k, v, x.name, true)}<button class="x po-x" type="button" data-act="poRm" data-k="${esc(x.k)}" aria-label="Quitar ${esc(x.name)} del pedido">${IC.x}</button>`
+      : `<span class="po-s small muted">${esc(x.sup)}</span><b class="qty-step big-qty">${esc(poQu(x))}</b>`}
+  </div>`;
+}
+function poDoneHtml() {
+  const open = [...S.poOpen.values()].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const H = S.ui.poHist; const old = Array.isArray(H) ? H.filter(o => !S.poOpen.has(o.id)) : null;
+  const card = o => { const [t, c] = poState(o); const R = poRows(o); return `<button class="irow" type="button" data-act="poOpen" data-id="${esc(o.id)}"><div><div class="i-name">${esc([o.ref, o.sup].filter(Boolean).join(' · '))}</div><div class="i-meta">${esc(fmtDateY(ymd(new Date(o.at))))} · ${esc(trunc(R.map(x => `${poQu(x)} × ${x.name}`).join(', '), 110))}</div></div><div><span class="pill ${c}">${t}</span></div></button>`; };
+  return `<section>
+    ${open.length ? `<h3>Pedidos por llegar</h3><p class="small muted">Cuando llegue la mercancía, abre el pedido y toca <b>Llegó la mercancía</b>: entra al inventario sin escribirla otra vez.</p><div class="list">${open.map(card).join('')}</div>` : ''}
+    ${old ? `<h3>Pedidos anteriores</h3><div class="list">${old.map(card).join('') || emptyMsg('Todavía no hay pedidos anteriores.')}</div>` : `<div><button class="btn ghost sm" type="button" data-act="poHist" ${H === 'load' ? 'disabled' : ''}>${H === 'load' ? 'Cargando…' : 'Ver pedidos anteriores'}</button></div>`}
+  </section>`;
+}
+ACT.poHist = async () => {
+  if (!S.db) return; S.ui.poHist = 'load'; schedule();
+  try { const qs = await call(() => S.db.collection('pedidos').orderBy('at', 'desc').limit(60).get()); S.ui.poHist = qs.docs.map(d => ({ id: d.id, ...d.data() })).filter(o => o.no && o.st !== 'pedido'); }
+  catch (e) { S.ui.poHist = null; toast(errMsg(e), 'err'); }
+  schedule();
+};
+const poHistAgain = () => { if (Array.isArray(S.ui.poHist)) ACT.poHist(); };
+
+/* Añadir: buscar en el inventario o anotar algo tal como se escribe */
+let poFl = null;   // la línea recién añadida: se resalta y se trae a la vista
+const poShow = k => { poFl = { k, t: Date.now(), go: true }; schedule(); };
+function poAfter() {
+  if (!poFl?.go) return; const r = document.getElementById('po-row-' + poFl.k); if (!r) return;
+  poFl.go = false; r.scrollIntoView({ block: 'nearest' });
+  // Con teclado: la cantidad queda lista para escribirla y Enter vuelve al buscador. En el teléfono no se abre el teclado.
+  if (!matchMedia('(pointer: coarse)').matches) { const i = document.getElementById('po-q-' + poFl.k); if (i) { i.focus({ preventScroll: true }); i.select(); } }
+}
+function poResHtml() {
+  const q = String(S.ui.poQ || '').trim(); if (!q) return '';
+  const arr = searchItems(q).filter(isStocked); const shown = arr.slice(0, 15);
+  return shown.map((it, i) => { const v = poLn(it.id); return `<button class="pk-row ${i ? '' : 'first'}" type="button" data-act="poPick" data-id="${esc(it.id)}"><div><b>${esc(it.name)}</b><div class="small muted">${it.sku ? `<span class="mono">${esc(it.sku)}</span> · ` : ''}${esc(it.brand || it.cat || '')}</div></div><div class="small" style="text-align:right">${v ? `<b class="po-in">En el pedido: ${fq(num(v.q))}</b>` : `Hay <b>${fq(qtyAt(it, STORE))}</b>${num(it.min) ? `<br><span class="muted">mínimo ${fq(num(it.min))}</span>` : ''}`}</div></button>`; }).join('')
+    + (arr.length > shown.length ? `<p class="small muted po-more">Hay ${fmtN(arr.length - shown.length)} más: escribe algo más para acortar la lista.</p>` : '')
+    + `<button class="pk-row" type="button" data-act="poFree"><div><b>Añadir «${esc(q)}»</b><div class="small muted">${arr.length ? 'Si no es ninguno de estos' : 'No está en el inventario'}: se anota como está escrito.</div></div></button>`;
+}
+const poRes = () => { const b = $('#po-res'); if (b) b.innerHTML = poResHtml(); };
+const poClearQ = () => { S.ui.poQ = ''; const i = $('#po-find'); if (i) i.value = ''; poRes(); };
+INP.poFind = el => { S.ui.poQ = el.value; poRes(); };
+function poPick(it) {
+  if (!it || !guard()) return;
+  poClearQ();
+  if (poHas(it.id)) { poShow(it.id); toast('Ya está en el pedido: cambia la cantidad si hace falta.'); return; }
+  const p = poPut([[it, isLow(it) ? poSug(it) : 1]]); poShow(it.id); return p;
+}
+ACT.poPick = el => poPick(S.items.get(el.dataset.id));
+ACT.poFree = () => {
+  const name = String(S.ui.poQ || '').trim(); if (!name || !guard()) return;
+  poClearQ(); const k = 'x' + uid(8); poShow(k);
+  return quiet(() => poSave({ l: { [k]: { item: null, name, sku: '', brand: '', q: 1, at: nowIso(), by: meName() || S.profile } }, upd: nowIso() }));
+};
+document.addEventListener('keydown', ev => {
+  const el = ev.target; if (!el || !el.matches) return;
+  if (el.id === 'po-find') {
+    if (ev.key === 'Escape' && el.value) { ev.preventDefault(); poClearQ(); }
+    if (ev.key === 'Enter') {
+      ev.preventDefault(); S.ui.poQ = el.value; const q = el.value.trim(); if (!q) return; const it = searchItems(q).find(isStocked);
+      // En el teléfono, Enter solo añade un código exacto (el escáner); si no, esconde el teclado para ver los resultados
+      if (matchMedia('(pointer: coarse)').matches && !(it && [it.sku, it.barcode].some(x => x && pnKey(x) === pnKey(q)))) { el.blur(); return; }
+      if (it) poPick(it); else ACT.poFree();
+    }
+  } else if (ev.key === 'Enter' && el.dataset?.in === 'poQty') {
+    ev.preventDefault(); const t = el.value.trim(); const k = el.dataset.k; const v = poLn(k);
+    if (t && v && !poNum(t)) {   // con el escáner: se leyó otra pieza con el cursor en la cantidad
+      delete poEd[k]; el.value = fq(num(v.q)); const it = searchItems(t).find(isStocked);
+      if (it) poPick(it); else toast('Revisa la cantidad.', 'warn');
+      return;
+    }
+    poFlush(); const f = $('#po-find'); if (f && !matchMedia('(pointer: coarse)').matches) f.focus(); else el.blur();
+  }
+});
+ACT.poRm = el => poDrop([el.dataset.k]);
+ACT.poClear = async () => {
+  const L = poLines(); if (!L.length || !guard()) return;
+  if (!(await confirmDlg('Vaciar la lista', `<p>${L.length === 1 ? 'Se quita el artículo' : `Se quitan los ${poN(L.length)}`} de la lista sin guardar el pedido. Si ya lo hiciste, usa <b>Ya lo pedí</b>.</p>`, 'Vaciar', true))) return;
+  poNt = null;
+  if (await quiet(() => poCommit([], Object.keys(S.po?.l || {}), true))) toast('La lista quedó en blanco', 'ok');
+};
+INP.poNote = el => { poNt = { t: el.value, dirty: true }; poLater(); poLinks(); };
+// Lo que se anotó a mano (no está en el inventario)
+ACT.poEdit = async el => {
+  const k = el.dataset.k; const v = poLn(k); if (!v || !guard()) return;
+  const f = await formDlg('Artículo anotado', `<label class="field"><span>Descripción</span><input class="inp" id="po-fn" value="${esc(v.name || '')}" autocomplete="off" autofocus></label><div class="grid2"><label class="field"><span>Número de pieza (opcional)</span><input class="inp mono" id="po-fs" value="${esc(v.sku || '')}" autocomplete="off"></label><label class="field"><span>Marca (opcional)</span><input class="inp" id="po-fb" value="${esc(v.brand || '')}" autocomplete="off"></label></div><p class="small muted">No está en el inventario. Si van a tenerlo siempre, créalo en Artículos.</p>`, 'Guardar', L => { const name = $('#po-fn', L).value.trim(); if (!name) { toast('Escribe la descripción.', 'warn'); return false; } return { name, sku: $('#po-fs', L).value.trim(), brand: $('#po-fb', L).value.trim() }; });
+  if (f) await quiet(() => poSave({ l: { [k]: f }, upd: nowIso() }));
+};
+ACT.poSup = async el => {
+  const L = poLines(); const x = L.find(y => y.k === el.dataset.k); if (!x || !guard()) return;
+  const rest = L.filter(y => y.k !== x.k && !y.sup);
+  const f = await formDlg('Suplidor', `<p><b>${esc(x.name)}</b></p><label class="field"><span>¿A quién se le pide?</span><input class="inp" id="po-sup" list="dl-sups" value="${esc(x.sup)}" autocomplete="off" autofocus></label>${supList()}
+    ${rest.length ? `<label class="chk"><input type="checkbox" id="po-sup-all"> <span>Ponérselo también a ${rest.length === 1 ? 'la otra línea que no tiene' : `las otras ${fmtN(rest.length)} que no tienen`}</span></label>` : ''}
+    ${x.it || rest.some(y => y.it) ? '<label class="chk"><input type="checkbox" id="po-sup-it" checked> <span>Guardarlo en el inventario para la próxima vez</span></label>' : ''}`, 'Guardar', D => ({ sup: $('#po-sup', D).value.trim(), all: !!$('#po-sup-all', D)?.checked, it: !!$('#po-sup-it', D)?.checked }));
+  if (!f) return;
+  const T = [x, ...(f.all ? rest : [])];
+  await quiet(async () => {
+    await poSave({ l: Object.fromEntries(T.map(y => [y.k, { sup: f.sup }])), upd: nowIso() });
+    if (f.it) await Promise.all(T.filter(y => y.it && String(y.it.supplier || '') !== f.sup).map(y => call(() => itemUpdate(y.item, { supplier: f.sup, upd: nowIso() }))));
+  });
+};
+
+/* ---------- Imprimir, PDF, WhatsApp y copiar ---------- */
+// Un pedido hecho (data-id), lo de un suplidor (data-g) o toda la lista en preparación
+function poData({ id, g }) {
+  if (id) { const o = poGet(id); return o && { ref: o.ref, at: o.at, note: o.note || '', L: poRows(o).map(x => ({ ...x, sup: o.sup || '' })) }; }
+  return { ref: '', at: nowIso(), note: poNote(), L: poLines().filter(x => g === undefined || norm(x.sup) === g) };
+}
+function poPack(el) { const p = poData(el.dataset); if (p?.L.length) return p; toast('La lista está en blanco.', 'warn'); return null; }
+const poWhen = p => fmtDateY(ymd(new Date(p.at)));
+const poTot = L => `${poN(L.length)} · ${fq(sum(L, x => x.q))} ${sum(L, x => x.q) === 1 ? 'unidad' : 'unidades'}`;
+function poMsg(p) {
+  const G = poGroups(p.L);
+  return [`Pedido${p.ref ? ' ' + p.ref : ''} de ${biz().name} — ${poWhen(p)}`, ...G.flatMap(g => [g.sup ? `Suplidor: ${g.sup}` : G.length > 1 ? 'Sin suplidor:' : '', ...g.L.map(x => `- ${poQu(x)} × ${x.name}${x.sku ? ` (${x.sku})` : ''}`)]), p.note ? `Nota: ${p.note}` : '', biz().phone ? `Tel. ${biz().phone}` : ''].filter(Boolean).join('\n');
+}
+function poDoc(p) {
+  const b = biz(); const lg = docLogo(); const lgInfo = !!lg && logoOpts().info !== false; const G = poGroups(p.L);
+  const css = '@page{size:letter;margin:14mm}*{box-sizing:border-box}body{margin:0;font:11pt/1.4 Arial,Helvetica,sans-serif;color:#111}.logo{display:block;height:30mm;width:auto;max-width:105mm;margin:0 0 2mm}.head{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.biz{font-size:17pt;font-weight:700}.box{text-align:right}.tt{font-size:15pt;font-weight:700;letter-spacing:.04em}.sm{font-size:9pt;color:#444}h2{font-size:12.5pt;margin:16px 0 0;break-after:avoid}table{width:100%;border-collapse:collapse;margin:6px 0 10px}thead{display:table-header-group}tr{break-inside:avoid}th{text-align:left;font-size:9pt;text-transform:uppercase;border-bottom:1px solid #111;padding:5px 6px}td{padding:8px 6px;border-bottom:1px solid #ccc;vertical-align:baseline}.q{width:20mm;text-align:right;padding-right:14px}td.q{font-weight:700;font-size:12.5pt;white-space:nowrap}.s{width:48mm;overflow-wrap:anywhere}td.s{font-family:"Courier New",monospace}.b{width:34mm}.note{margin-top:10px;white-space:pre-line}';
+  const body = `<div class="head"><div>${lg ? `<img class="logo" src="${esc(lg)}" alt="">` : ''}${lgInfo ? (b.email ? `<div class="sm">${esc(b.email)}</div>` : '') : `<div class="biz">${esc(b.name || '')}</div><div class="sm">${esc(bizAddr())}</div><div class="sm">${esc([b.phone, b.email].filter(Boolean).join(' · '))}</div>`}</div>
+    <div class="box"><div class="tt">PEDIDO</div>${p.ref ? `<div><b>${esc(p.ref)}</b></div>` : ''}<div class="sm">${esc(poWhen(p))}</div></div></div>
+    ${G.map(g => `${g.sup || G.length > 1 ? `<h2>${g.sup ? 'Suplidor: ' + esc(g.sup) : 'Sin suplidor'}</h2>` : ''}<table><thead><tr><th class="q">Cant.</th><th class="s">Número de pieza</th><th>Descripción</th><th class="b">Marca</th></tr></thead><tbody>${g.L.map(x => `<tr><td class="q">${esc(poQu(x))}</td><td class="s">${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="b">${esc(x.brand)}</td></tr>`).join('')}</tbody></table>`).join('')}
+    <div class="sm">${poTot(p.L)}</div>${p.note ? `<div class="note"><b>Nota:</b> ${esc(p.note)}</div>` : ''}`;
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Pedido ${esc(p.ref || ymd())}</title><style>${css}</style></head><body>${body}</body></html>`;
+}
+async function poPdf(p) {
+  const J = await loadJsPDF(); const P = new Pdf(J); const G = poGroups(p.L);
+  pdfHead(P, 'PEDIDO', p.ref, poWhen(p), logoOn('docs') ? await logoData() : null);
+  for (const g of G) {
+    if (g.sup || G.length > 1) { P.need(70); P.text(g.sup ? `Suplidor: ${g.sup}` : 'Sin suplidor', { size: 11, bold: true, gap: 4 }); }
+    P.table([{ label: 'Cant.', w: 52, align: 'right' }, { label: 'Núm. de pieza', w: 130 }, { label: 'Descripción', w: 245 }, { label: 'Marca', w: 105 }], g.L.map(x => ({ cells: [poQu(x), x.sku, x.name, x.brand] })), { size: 10 });
+    P.y += 4;
+  }
+  P.text(poTot(p.L), { size: 8.5, color: '#444444', gap: 8 });
+  if (p.note) P.text(`Nota: ${p.note}`);
+  return P.blob();
+}
+ACT.poPrint = el => { const p = poPack(el); if (p) printHtml(poDoc(p)); };
+ACT.poPdf = el => { const p = poPack(el); if (p) return pdfOut('Preparando el pedido…', `Pedido-${p.ref || ymd()}.pdf`, () => poPdf(p)); };
+const poWaUrl = d => { const p = poData(d); return p ? 'https://wa.me/?text=' + encodeURIComponent(poMsg(p)) : '#'; };
+const poWaBtn = (d, cls) => `<a class="btn ${cls}" href="${esc(poWaUrl(d))}" target="_blank" rel="noopener" data-powa="1" ${d.id ? `data-id="${esc(d.id)}"` : ''} ${d.g === undefined ? '' : `data-g="${esc(d.g)}"`}>${d.g === undefined ? IC.chat + ' ' : ''}WhatsApp</a>`;
+const poLinks = () => $$('#view [data-powa]').forEach(a => { a.href = poWaUrl(a.dataset); });   // con lo que se acaba de escribir
+ACT.poCopyTxt = async el => { const p = poPack(el); if (!p) return; try { await navigator.clipboard.writeText(poMsg(p)); toast('Pedido copiado', 'ok'); } catch { toast('No se pudo copiar. Usa WhatsApp o el PDF.', 'warn'); } };
+
+/* ---------- "Ya lo pedí": se guarda con número y la lista queda en blanco ---------- */
+ACT.poPlace = async () => {
+  const G = poGroups(poLines()); if (!G.length || !guard()) return; const many = G.length > 1;
+  const pick = await formDlg('¿Ya hiciste este pedido?', `<p>Se guarda con número y fecha, y la lista queda en blanco para el próximo. Hasta que llegue, cada artículo dice que ya está pedido.</p>
+    ${many ? `<div class="po-pick">${G.map((g, i) => `<label class="chk"><input type="checkbox" data-g="${i}" checked> <span><b>${esc(g.sup || 'Sin suplidor')}</b> · ${poN(g.L.length)}</span></label>`).join('')}</div><p class="small muted">Se guarda un pedido por suplidor. Quita la marca de los que todavía no has pedido.</p>`
+      : `<label class="field"><span>¿A quién se lo pediste? (opcional)</span><input class="inp" id="po-psup" list="dl-sups" value="${esc(G[0].sup)}" autocomplete="off"></label>${supList()}`}`, 'Ya lo pedí', D => {
+    if (!many) return [{ ...G[0], sup: $('#po-psup', D).value.trim() }];
+    const sel = G.filter((g, i) => $(`[data-g="${i}"]`, D).checked);
+    if (!sel.length) { toast('Marca al menos uno.', 'warn'); return false; }
+    return sel;
+  });
+  if (!pick) return;
+  // La lista pudo cambiar en otro equipo con la ventana abierta: se guarda lo que sigue en ella, con sus cantidades de ahora
+  const now = new Map(poLines().map(x => [x.k, x])); const P = pick.map(g => ({ ...g, L: g.L.map(x => now.get(x.k)).filter(Boolean) })).filter(g => g.L.length);
+  if (!P.length) { toast('Esa lista ya se guardó o se vació en otro equipo.', 'warn'); return; }
+  const keys = P.flatMap(g => g.L.map(x => x.k)); const all = keys.length === now.size; const at = nowIso(); const note = poNote().trim(); const refs = [];
+  const ok = await run('Guardando el pedido…', async () => {
+    const docs = [];
+    for (const g of P) {
+      const no = await nextNo('po', 1000); refs.push('P-' + no);
+      docs.push([uid(12), { no, ref: 'P-' + no, at, by: S.profile, byName: meName(), sup: g.sup, note, st: 'pedido', l: Object.fromEntries(g.L.map((x, i) => [x.k, { item: x.item, sku: x.sku, name: x.name, brand: x.brand, unit: x.unit, q: x.q, rec: 0, i }])) }]);
+    }
+    keys.forEach(k => delete poEd[k]); if (all) poNt = null;
+    await poCommit(docs, keys, all);
+  });
+  if (ok) toast(`${refs.length === 1 ? `Pedido ${refs[0]} guardado` : `Pedidos ${refs.join(' y ')} guardados`}. ${all ? 'La lista quedó en blanco.' : 'Lo demás sigue en la lista.'}`, 'ok');
+};
+
+/* ---------- Un pedido hecho ---------- */
+ACT.poOpen = el => openPo(el.dataset.id);
+function openPo(id) {
+  const o = poGet(id); if (!o) { toast('Ese pedido ya no existe.', 'warn'); return; }
+  const R = poRows(o); const [t, c] = poState(o); const live = o.st === 'pedido' && canPo(); const got = R.some(x => x.rec > 0); const d = `data-id="${esc(o.id)}"`;
+  pushModal(`<header class="sh-head"><div class="grow"><h3>Pedido ${esc(o.ref)}</h3><div class="sh-sub small muted">${esc([fmtDateY(ymd(new Date(o.at))), o.sup, o.byName].filter(Boolean).join(' · '))}</div></div><span class="pill ${c}">${t}</span>${closeBtn}</header>
+  <div class="sh-body">
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Artículo</th><th class="n">Pedidas</th><th class="n">Llegaron</th></tr></thead><tbody>${R.map(x => `<tr><td class="nm"><b>${esc(x.name)}</b><div class="small muted">${[x.sku ? `<span class="mono">${esc(x.sku)}</span>` : '', esc(x.brand), x.item ? '' : 'no está en el inventario'].filter(Boolean).join(' · ')}</div></td><td class="n"><b>${esc(poQu(x))}</b></td><td class="n ${x.left ? 'muted' : 'pos'}">${fq(x.rec)}</td></tr>`).join('')}</tbody></table></div>
+    ${o.note ? `<p class="small"><b>Nota:</b> ${esc(o.note)}</p>` : ''}
+    <div class="row-wrap"><button class="btn sm" type="button" data-act="poPrint" ${d}>${IC.print} Imprimir</button><button class="btn sm" type="button" data-act="poPdf" ${d}>${IC.file} PDF</button>${poWaBtn({ id: o.id }, 'sm')}<button class="btn sm" type="button" data-act="poCopyTxt" ${d}>Copiar</button></div>
+    ${live ? `<div class="row-wrap">${got ? '' : `<button class="btn ghost sm" type="button" data-act="poUndo" ${d}>Devolverlo a la lista</button>`}<button class="btn ghost sm" type="button" data-act="poClose" ${d}>Lo que falta no va a llegar</button></div>` : ''}
+  </div>
+  ${live ? `<footer class="sh-foot"><button class="btn" type="button" data-act="closeModal">Cerrar</button><button class="btn primary" type="button" data-act="poRecv" ${d}>${IC.in} Llegó la mercancía</button></footer>` : ''}`);
+}
+const poFinish = (o, l) => call(() => S.db.doc('pedidos/' + o.id).update({ st: 'recibido', recAt: nowIso(), upd: nowIso(), ...(l ? { l } : {}) }));
+const poListTxt = R => `<ul>${R.map(x => `<li>${esc(poQu({ ...x, q: x.left }))} × ${esc(x.name)}</li>`).join('')}</ul>`;
+// Lo anotado a mano no entra al inventario: solo se marca que llegó.
+async function poAskFree(o) {
+  const R = poRows(o).filter(x => x.left > 0);
+  if (!(await confirmDlg('¿También llegó esto?', `<p>Del pedido ${esc(o.ref)}, no está en el inventario:</p>${poListTxt(R)}<p class="small muted">Si llegó, el pedido queda completo. Si van a tenerlo siempre, créalo también en Artículos.</p>`, 'Sí, llegó'))) return;
+  if (await quiet(() => poFinish(o, Object.fromEntries(R.map(x => [x.k, { rec: x.q }]))))) { toast(`${o.ref} llegó completo`, 'ok'); poHistAgain(); }
+}
+ACT.poRecv = el => {
+  const o = poGet(el.dataset.id); if (!o || !guard()) return;
+  const R = poRows(o).filter(x => x.left > 0); const inv = R.filter(x => x.it && isStocked(x.it));
+  popModal(null);
+  if (!inv.length) return poAskFree(o);
+  openMove('entrada', { lines: inv.map(x => ({ ...newLine(x.it), qty: fq(x.left) })), supplier: o.sup, po: o.id });
+};
+// Encima de una entrada: de qué pedido es o, si se abrió vacía, los pedidos por llegar para llenarla de una vez
+function poMvNote(mv) {
+  const o = mv.po && poGet(mv.po);
+  if (o) return `<p class="small"><b>Pedido ${esc(o.ref)}:</b> deja la cantidad que llegó de cada uno y quita lo que no llegó. Lo que falte sigue pendiente en el pedido.</p>`;
+  const P = mv.lines.length || !canPo() ? [] : [...S.poOpen.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 6);
+  return P.length ? `<div class="row-wrap" id="mv-po"><span class="small muted">¿Llegó un pedido?</span>${P.map(p => `<button class="chip" type="button" data-act="poRecv" data-id="${esc(p.id)}">${esc([p.ref, p.sup].filter(Boolean).join(' · '))}</button>`).join('')}</div>` : '';
+}
+// Reparte lo que entró entre los pedidos que lo esperan (o solo el escogido), del más viejo al más nuevo → { id: { llave: total recibido } }
+function poAlloc(done, only) {
+  const out = new Map(); const P = [...S.poOpen.values()].filter(o => !only || o.id === only).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  for (const ln of done) {
+    let q = r2(num(ln.qty));
+    for (const o of P) for (const x of poRows(o)) {
+      if (x.item !== ln.item || q <= 0) continue;
+      const n = only ? q : Math.min(q, x.left); if (n <= 0) continue;
+      if (!out.has(o.id)) out.set(o.id, {}); out.get(o.id)[x.k] = r2(x.rec + n); q = r2(q - n);
+    }
+  }
+  return out;
+}
+async function poApply(A) {
+  const out = [];
+  for (const [id, m] of A) {
+    const o = S.poOpen.get(id); if (!o) continue;
+    const left = poRows(o).filter(x => r2(x.q - (m[x.k] ?? x.rec)) > 0); const l = Object.fromEntries(Object.entries(m).map(([k, rec]) => [k, { rec }]));
+    if (left.length) await call(() => S.db.doc('pedidos/' + id).update({ l, upd: nowIso() })); else await poFinish(o, l);
+    out.push({ o, left, free: left.length > 0 && left.every(x => !x.it) });
+  }
+  poHistAgain();
+  return out;
+}
+// Después de guardar una entrada. Si no se hizo desde un pedido pero trae algo que estaba pedido, pregunta si es eso.
+async function poAfterIn(mv, done) {
+  const A = poAlloc(done, mv.po);
+  if (!A.size || !mv.po) toast('Entrada registrada', 'ok');
+  if (!A.size) return;
+  if (!mv.po) {
+    const refs = [...A.keys()].map(id => S.poOpen.get(id).ref).join(', ');
+    const names = [...new Set([...A].flatMap(([id, m]) => poRows(S.poOpen.get(id)).filter(x => m[x.k] != null).map(x => x.name)))];
+    if (!(await confirmDlg('¿Es lo que estaba pedido?', `<p><b>${esc(names.join(', '))}</b> ${names.length === 1 ? 'estaba pedido' : 'estaban pedidos'} (${esc(refs)}).</p><p class="small muted">Si es esa mercancía, queda marcada como recibida en el pedido.</p>`, 'Sí, es esa'))) return;
+  }
+  let R; try { R = await poApply(A); } catch (e) { console.warn(e); toast('La mercancía entró al inventario, pero no se pudo marcar en el pedido: ' + errMsg(e), 'err'); return; }
+  toast((mv.po ? 'Entrada registrada. ' : '') + R.map(x => x.left.length ? `De ${x.o.ref} ${x.left.length === 1 ? 'falta 1 artículo' : `faltan ${fmtN(x.left.length)} artículos`}.` : `${x.o.ref} llegó completo.`).join(' '), 'ok');
+  const f = R.find(x => x.free); if (f) setTimeout(() => { const o = poGet(f.o.id); if (o) poAskFree(o); }, 400);
+}
+ACT.poClose = async el => {
+  const o = poGet(el.dataset.id); if (!o || !guard()) return; const R = poRows(o).filter(x => x.left > 0);
+  if (!(await confirmDlg(`Cerrar el pedido ${o.ref}`, `<p>Esto deja de salir como pedido:</p>${poListTxt(R)}<p class="small muted">El pedido queda guardado en los anteriores.</p>`, 'Cerrar pedido'))) return;
+  if (await quiet(() => poFinish(o))) { popModal(null); toast(`Pedido ${o.ref} cerrado`, 'ok'); poHistAgain(); }
+};
+ACT.poUndo = async el => {
+  const o = poGet(el.dataset.id); if (!o || !guard()) return; const R = poRows(o);
+  if (!(await confirmDlg(`Devolver ${o.ref} a la lista`, `<p>${R.length === 1 ? 'Su artículo vuelve' : `Sus ${poN(R.length)} vuelven`} a la lista en preparación y el pedido ${esc(o.ref)} se borra. Úsalo si lo marcaste como pedido sin querer.</p>`, 'Devolverlo'))) return;
+  const t0 = Date.now(); const l = {};
+  R.forEach((x, i) => { const v = poLn(x.k); l[x.k] = v ? { q: r2(poQ(x.k, v) + x.q), ...(o.sup && !String(v.sup ?? x.it?.supplier ?? '').trim() ? { sup: o.sup } : {}) } : { item: x.item, sku: x.sku, name: x.name, brand: x.brand, q: x.q, at: new Date(t0 + i).toISOString(), by: meName() || S.profile, ...(o.sup ? { sup: o.sup } : {}) }; delete poEd[x.k]; });
+  const ok = await run('Devolviendo…', async () => {
+    await poSave({ l, ...(o.note && !poNote() ? { note: o.note } : {}), upd: nowIso() });
+    await call(() => S.db.doc('pedidos/' + o.id).delete());
+    await counterRollback('po', o.no);
+  });
+  if (ok) { popModal(null); toast('Volvió a la lista en preparación', 'ok'); }
+};
+
+/* =====================================================================
    Eventos, navegación y arranque
    ===================================================================== */
 let countLocWatched = '';
@@ -5295,6 +5788,7 @@ function afterRender() {
     if (t === 'movimientos' && (!S.ui.moves || S.ui.moves.days !== S.ui.movesDays) && !S.ui.movesLoading && S.db) loadMoves();
     if (t === 'reabastecer' && S.db) { const van = S.ui.restockVan; if (van && (!S.ui.restock || S.ui.restock.van !== van) && !S.ui.restockLoading) loadRestock(van); }
     if (t === 'conteo' && S.db) { const loc = S.ui.countLoc; if (loc && countLocWatched !== loc) { countLocWatched = loc; watchCount(loc); } }
+    if (t === 'pedido') poAfter();
     if (t === 'analisis' && S.db && (!S.ui.stats || S.ui.stats.months !== S.ui.statsMonths) && !S.ui.statsLoading) loadStats();
   }
   if (v === 'ventas' && S.db && S.ui.salesDays > 1 && (!S.ui.sales || S.ui.sales.days !== S.ui.salesDays) && !S.ui.salesLoading) loadSales();
@@ -5416,7 +5910,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.22-171245';
+const APP_VERSION = '2026.12.28-140141';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
@@ -5448,7 +5942,8 @@ const VIEWER_NO = new Set(['addPart', 'assign', 'autoSort', 'cancelOrder', 'ckAI
   'mfrAdd', 'mfrRm', 'mfrSave', 'move', 'moveRack', 'moveStop', 'mvSubmit', 'newItem', 'newOrder', 'newSale', 'pendPieza', 'placeGroup', 'placeOne', 'promoAI', 'remDone', 'remEdit',
   'reopenOrder', 'repSalePaid', 'restockRun', 'retGo', 'retOpen', 'rmPart', 'saleDelete', 'saleSubmit', 'saleVoid', 'saveBiz', 'saveCats', 'saveItem', 'saveNewOrder', 'saveOrder',
   'saveSpecialRacks', 'sellItem', 'showFill', 'sigRedo', 'status', 'take', 'toShow', 'toStore', 'toVan', 'toggleItemActive', 'unassign', 'userCreate', 'userDel', 'userNew', 'userReset', 'userSave', 'vanFix', 'webImpGo',
-  'posAdd', 'posMove', 'posDel', 'countAlsoHere', 'moreAdd', 'moreRm']);
+  'posAdd', 'posMove', 'posDel', 'countAlsoHere', 'moreAdd', 'moreRm',
+  'poAdd', 'poAll', 'poStep', 'poAsk', 'poFromSug', 'poPick', 'poFree', 'poRm', 'poClear', 'poEdit', 'poSup', 'poPlace', 'poRecv', 'poClose', 'poUndo']);
 function actOk(a) {
   const r = W.u?.role;
   if (r === 'seller' && !SELLER_ACTS.has(a)) { toast('Tu cuenta de vendedor no puede hacer esto. Pídeselo a la oficina.', 'warn'); return false; }
@@ -5609,6 +6104,16 @@ function itemUpdate(id, patch, dropPos = []) {
 /* Añadir a un mapa (ventas del día, bitácora, recordatorios): set con merge crea el documento si falta. */
 async function appendMap(path, field, entries, base) {
   await settle(W.fs.doc(path).set({ ...(base || {}), [field]: entries }, { merge: true }));
+}
+/* Pedido a suplidores: cada línea es su propia ruta (dos personas pueden añadir a la vez) y "Ya lo pedí" guarda todo o nada. */
+async function poSave(patch) {
+  const p = { ...patch }; if (p.l && !Object.keys(p.l).length) delete p.l;   // un mapa vacío borraría la lista
+  if (Object.keys(p).length) await settle(W.fs.doc(PO_DRAFT).set(p, { merge: true }));
+}
+async function poCommit(docs, keys, clearNote) {
+  const b = W.fs.batch(); for (const [id, d] of docs) b.set(W.fs.doc('pedidos/' + id), d);
+  if (keys.length) b.update(W.fs.doc(PO_DRAFT), ...keys.flatMap(k => [FP('l', k), FV().delete()]), FP('upd'), nowIso(), ...(clearNote ? [FP('note'), ''] : []));
+  await settle(b.commit());
 }
 async function upsertCustomer(c, hist) {
   const ph = ph10(digits(c?.phone)); if (ph.length < 7) return;
@@ -6181,7 +6686,7 @@ function impPlan(data, name) {
   const by = {}; for (const [p] of out) { const c = p.split('/')[0]; by[c] = (by[c] || 0) + 1; }
   return { name, items, docs: out, by, skipped, services: out.filter(([p]) => p.startsWith('archivo/')).reduce((s, [, d]) => s + Object.values(d.e || {}).reduce((a, l) => a + l.length, 0), 0) };
 }
-const COLL_LABEL = { config: 'configuración', archivo: 'grupos del registro de servicios', orders: 'llamadas de servicio', moves: 'días de movimientos', sales: 'días de ventas', stats: 'meses de análisis', customers: 'clientes', reminders: 'recordatorios', sigs: 'firmas', counts: 'conteos', meta: 'contadores' };
+const COLL_LABEL = { config: 'configuración', archivo: 'grupos del registro de servicios', orders: 'llamadas de servicio', moves: 'días de movimientos', sales: 'días de ventas', stats: 'meses de análisis', customers: 'clientes', reminders: 'recordatorios', sigs: 'firmas', counts: 'conteos', meta: 'contadores', pedidos: 'pedidos a suplidores' };
 CHG.webImpFile = async el => {
   const file = el.files && el.files[0]; el.value = '';
   if (!file || !guard()) return;
