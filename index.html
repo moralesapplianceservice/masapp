@@ -336,6 +336,8 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14.5px}
 .po-g{display:flex;flex-direction:column;gap:8px}
 .po-gh{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-height:36px;padding-bottom:2px;border-bottom:2px solid var(--line)}
 .po-ga{display:flex;margin:0 -8px}
+.po-tp{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.po-tp .chip{padding:7px 12px;min-height:38px}
+.po-gh .po-tp{padding:4px 0}
 .po-foot{display:flex;flex-direction:column;gap:6px}.po-foot textarea.inp{min-height:0}
 .po-nf{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px}
 .po-ft{white-space:pre-line}
@@ -5336,7 +5338,8 @@ function starPrint(x) {
    - En preparación: pedidos/borrador = { l: { llave: { item, sku, name, brand, q, sup, at, by } }, note, upd }.
      Es una sola lista para toda la oficina. La llave es el id del artículo, o x… si no está en el inventario.
      nos = { suplidor: número }, out = { número: true } (ya salió en una hoja o un mensaje),
-     foot = pie de nota con los términos (se queda para los próximos), nf = { suplidor: true } (ese va sin el pie).
+     foot = pie de nota con los términos (se queda para los próximos), nf = { suplidor: true } (ese va sin el pie),
+     tp = { suplidor: 'cot' } (su hoja es una cotización; si no, una orden de compra).
    - Ya pedidos: pedidos/{id} = { no, ref, at, by, byName, sup, note, foot, l: { llave: { …, q, rec, i } }, st: 'pedido' | 'recibido' }.
      Hasta que llega, el artículo dice "Pedidas N, sin llegar", para no pedir lo mismo dos veces.
    ===================================================================== */
@@ -5431,23 +5434,35 @@ function poGroups(L) {
 const poKeys = l => [...new Set(poLive(l).map(([, v]) => poGK(poSupOf(v))))].sort((a, b) => (a === '~') - (b === '~') || natCmp(a, b));
 const poRef = g => { const n = num(S.po?.nos?.[g]); return n ? 'P-' + n : ''; };
 const poMissing = () => poKeys(S.po?.l).filter(g => !poRef(g));
+// El título de la hoja, por suplidor: orden de compra, o cotización si solo se quiere saber el precio. Al decidirse pasa a orden con el mismo número.
+const poCot = g => S.po?.tp?.[g] === 'cot';
+const poKind = cot => cot ? 'Cotización' : 'Orden de compra';
+const PO_WHY = 'Favor de enviarnos el precio de estas piezas. Esto no es una orden de compra.';
+const poTpHtml = g => `<div class="po-tp" role="group" aria-label="Título de la hoja"><span class="small muted">Título:</span>${['', 'cot'].map(v => `<button class="chip" type="button" data-act="poTp" data-g="${esc(g)}" data-v="${v}" aria-pressed="${poCot(g) === (v === 'cot')}">${poKind(v)}</button>`).join('')}</div>`;
+ACT.poTp = el => {
+  const { g, v } = el.dataset; const cot = v === 'cot'; if (!guard() || cot === poCot(g)) return;
+  return quiet(() => poCommit(cot ? { put: [[['tp', g], 'cot']], drop: [['nf', g]] } : { drop: [['tp', g], ['nf', g]] }));
+};
+// El pie de nota va en las órdenes; en una cotización, solo si se marca (el texto suele decir qué hacer al despachar)
+const poFootOn = g => { const x = S.po?.nf?.[g]; return x === undefined ? !poCot(g) : !x; };
 // A cada suplidor sin número le toca uno que quedó libre sin haber salido en una hoja, o el próximo
 function poPlan(cur, last) {
   const live = [...new Set([...poKeys(cur.l), ...poKeys(S.po?.l)])]; const nos = { ...(cur.nos || {}) }, out = cur.out || {}; const set = {}, del = [];
   const free = Object.entries(nos).filter(([g, n]) => !live.includes(g) && !out[n]).sort((a, b) => a[1] - b[1]);
-  for (const g of live) if (!nos[g]) { const f = free.shift(); if (f) { del.push(f[0]); delete nos[f[0]]; } nos[g] = set[g] = f ? f[1] : ++last; }
-  return { nos, set, del, last };
+  const had = live.filter(g => nos[g]); const cot = had.length > 0 && had.every(g => cur.tp?.[g] === 'cot'); const tp = {};   // si todo lo demás es cotización, un suplidor nuevo también
+  for (const g of live) if (!nos[g]) { const f = free.shift(); if (f) { del.push(f[0]); delete nos[f[0]]; } nos[g] = set[g] = f ? f[1] : ++last; if (cot && !cur.tp?.[g]) tp[g] = 'cot'; }
+  return { nos, set, tp, del, last };
 }
 async function poTake() {
   const C = S.db.doc('meta/counter');
   return withLease(C, async () => {
     const c = await call(() => C.get()); const from = c.exists && c.data().po != null ? num(c.data().po) : 1000; const P = poPlan(S.po || {}, from);
     if (P.last > from) { if (c.exists) await call(() => C.update({ po: P.last })); else await call(() => C.set({ po: P.last })); }
-    if (Object.keys(P.set).length) await poSave({ nos: P.set }); if (P.del.length) await delMapKeys(PO_DRAFT, 'nos', P.del);
+    if (Object.keys(P.set).length) await poSave({ nos: P.set, tp: P.tp }); if (P.del.length) await delMapKeys(PO_DRAFT, 'nos', P.del);
     return P;
   });
 }
-const poTaken = P => { S.po = { ...(S.po || {}), nos: P.nos }; };
+const poTaken = P => { S.po = { ...(S.po || {}), nos: P.nos, tp: { ...(S.po?.tp || {}), ...(P.tp || {}) } }; };
 let poAutoT = 0, poAutoErr = 0;
 function poAuto() {
   if (poAutoT || !canPo() || !S.po || !poMissing().length || navigator.onLine === false || Date.now() - poAutoErr < 15000) return;
@@ -5468,7 +5483,7 @@ function poMark(G) {   // ese número ya salió de la app
   if (Object.keys(o).length && canPo()) poSave({ out: o }).catch(e => console.warn('pedido', e));
 }
 // Al quedar la lista en blanco se sueltan los números que ya salieron en una hoja; los demás quedan para la próxima
-const poWipe = () => [...Object.entries(S.po?.nos || {}).filter(([, n]) => S.po.out?.[n]).map(([g]) => ['nos', g]), ['out'], ['nf']];
+const poWipe = () => [...Object.entries(S.po?.nos || {}).filter(([, n]) => S.po.out?.[n]).map(([g]) => ['nos', g]), ['out'], ['nf'], ['tp']];
 // Un pedido hecho: sus líneas y lo que falta de cada una
 const poGet = id => S.poOpen.get(id) || (Array.isArray(S.ui.poHist) ? S.ui.poHist.find(o => o.id === id) : null) || null;
 function poRows(o) {
@@ -5561,9 +5576,10 @@ function invPedido() {
   const low = lowItems(STORE).filter(it => !poHas(it.id) && !poCovered(it)).length;
   const cost = r2(sum(L, x => x.q * num(x.it?.cost))); const noCost = L.filter(x => !num(x.it?.cost)).length;
   const lowBtn = low ? `<button class="btn sm" type="button" data-act="goLow">Ver bajo mínimo (${fmtN(low)})</button>` : '';
-  const head = g => { const d = `data-g="${esc(g.g)}"`; return `<div class="po-gh"><div class="po-gn"><b>${esc(g.sup || 'Sin suplidor')}</b><span class="small muted">${[many ? poRef(g.g) : '', poN(g.L.length)].filter(Boolean).join(' · ')}</span></div>${many ? `<div class="po-ga"><button class="btn ghost sm" type="button" data-act="poPrint" ${d}>Imprimir</button><button class="btn ghost sm" type="button" data-act="poPdf" ${d}>PDF</button>${poWaBtn({ g: g.g }, 'ghost sm')}</div>` : ''}</div>`; };
+  const head = g => { const d = `data-g="${esc(g.g)}"`; return `<div class="po-gh"><div class="po-gn"><b>${esc(g.sup || 'Sin suplidor')}</b><span class="small muted">${[many && !can ? poKind(poCot(g.g)) : '', many ? poRef(g.g) : '', poN(g.L.length)].filter(Boolean).join(' · ')}</span></div>${many && can ? poTpHtml(g.g) : ''}${many ? `<div class="po-ga"><button class="btn ghost sm" type="button" data-act="poPrint" ${d}>Imprimir</button><button class="btn ghost sm" type="button" data-act="poPdf" ${d}>PDF</button>${poWaBtn({ g: g.g }, 'ghost sm')}</div>` : ''}</div>`; };
   return `<section class="po-sec">
-    <div class="sec-head"><div><h3>${many ? `${G.length} pedidos en preparación` : ref ? `Pedido ${ref}` : 'Pedido en preparación'}</h3><p class="small muted">${many ? 'Uno por suplidor: cada uno sale en su hoja, con su número. ' : ref ? 'En preparación. ' : ''}Se guarda solo y lo ve toda la oficina.</p></div>${L.length ? lowBtn : ''}</div>
+    <div class="sec-head"><div><h3>${many ? `${G.length} pedidos en preparación` : ref ? `${poKind(poCot(G[0].g))} ${ref}` : 'Pedido en preparación'}</h3><p class="small muted">${many ? 'Uno por suplidor: cada uno sale en su hoja, con su título y su número. ' : ref ? 'En preparación. ' : ''}Se guarda solo y lo ve toda la oficina.</p></div>${L.length ? lowBtn : ''}</div>
+    ${can && G.length === 1 ? poTpHtml(G[0].g) : ''}
     ${can ? `<div class="pos-search po-find"><label class="search">${IC.search}<input class="inp" id="po-find" type="search" placeholder="Añadir pieza: nombre, código o marca" value="${esc(S.ui.poQ)}" data-in="poFind" autocomplete="off" enterkeyhint="search"></label><div class="pos-res" id="po-res">${poResHtml()}</div></div>` : ''}
     ${L.length ? G.map(g => `<div class="po-g">${named ? head(g) : ''}${g.L.map(x => poRowHtml(x, can)).join('')}</div>`).join('')
       : `<div class="empty po-empty"><p><b>La lista está en blanco.</b></p><p>${can ? 'Busca arriba lo que vas a pedir o escógelo de los artículos bajo el mínimo.' : 'No hay nada en preparación.'}</p>${can ? lowBtn : ''}</div>`}
@@ -5571,18 +5587,18 @@ function invPedido() {
     ${poFootHtml(G, can)}
     ${L.length ? `${cost ? `<p class="small muted">Costo aproximado: <b>${money(cost)}</b>${noCost ? `, sin contar ${noCost === 1 ? 'el que no tiene' : `los ${fmtN(noCost)} que no tienen`} costo anotado` : ''}. No sale en la hoja.</p>` : ''}
     <div class="row-wrap"><button class="btn sm" type="button" data-act="poPdf">${IC.file} PDF</button>${poWaBtn({}, 'sm')}<button class="btn sm" type="button" data-act="poCopyTxt">Copiar</button>${can ? '<button class="btn ghost sm po-clr" type="button" data-act="poClear">Vaciar</button>' : ''}</div>
-    <div class="po-bar"><div class="grow"><b>${many ? `${G.length} pedidos` : ref || poN(L.length)}</b>${many || ref ? `<div class="small muted">${poN(L.length)}</div>` : ''}</div><button class="btn primary" type="button" data-act="poPrint">${IC.print} Imprimir</button>${can ? `<button class="btn" type="button" data-act="poPlace">Ya lo pedí</button>` : ''}</div>` : ''}
+    <div class="po-bar"><div class="grow"><b>${many ? `${G.length} pedidos` : ref || poN(L.length)}</b>${many || ref ? `<div class="small muted">${!many && poCot(G[0].g) ? 'Cotización' : poN(L.length)}</div>` : ''}</div><button class="btn primary" type="button" data-act="poPrint">${IC.print} Imprimir</button>${can ? `<button class="btn" type="button" data-act="poPlace">Ya lo pedí</button>` : ''}</div>` : ''}
   </section>${poDoneHtml()}`;
 }
 // Pie de nota del pedido: se escribe aquí mismo, se queda para los próximos y se puede quitar en alguno
 function poFootHtml(G, can) {
   const t = poFld('foot'); const on = t.trim();
-  if (!can) return on && G.length ? `<p class="small po-ft"><b>Pie de nota:</b> ${esc(t)}</p>` : '';
+  if (!can) return on && G.some(g => poFootOn(g.g)) ? `<p class="small po-ft"><b>Pie de nota:</b> ${esc(t)}</p>` : '';
   const rows = Math.min(8, Math.max(3, t.split('\n').reduce((n, x) => n + Math.max(1, Math.ceil(x.length / 46)), 0)));
-  const box = (g, lbl) => `<label class="chk"><input type="checkbox" data-ch="poNf" data-g="${esc(g.g)}" ${S.po?.nf?.[g.g] ? '' : 'checked'}> <span>${lbl}</span></label>`;
+  const box = (g, lbl) => `<label class="chk"><input type="checkbox" data-ch="poNf" data-g="${esc(g.g)}" ${poFootOn(g.g) ? 'checked' : ''}> <span>${lbl}</span></label>`;
   return `<div class="po-foot"><label class="field"><span>Pie de nota: términos y condiciones</span><textarea class="inp" id="po-foot" rows="${rows}" data-in="poFld" data-f="foot" placeholder="Lo que quieras que el suplidor lea al pie del pedido">${esc(t)}</textarea></label>
-    ${on ? G.length > 1 ? `<div class="po-nf"><span class="small muted">Ponerlo en:</span>${G.map(g => box(g, esc(g.sup || 'Sin suplidor'))).join('')}</div>` : G.length ? box(G[0], 'Ponerlo en este pedido') : '' : '<div><button class="btn ghost sm" type="button" data-act="poFootEx">Poner un ejemplo: no aceptamos backorders</button></div>'}
-    <p class="small muted">Se queda para los próximos pedidos. Cámbialo cuando quieras.</p></div>`;
+    ${on ? G.length > 1 ? `<div class="po-nf"><span class="small muted">Ponerlo en:</span>${G.map(g => box(g, esc(g.sup || 'Sin suplidor'))).join('')}</div>` : G.length ? box(G[0], poCot(G[0].g) ? 'Ponerlo en esta cotización' : 'Ponerlo en este pedido') : '' : '<div><button class="btn ghost sm" type="button" data-act="poFootEx">Poner un ejemplo: no aceptamos backorders</button></div>'}
+    <p class="small muted">Se queda para los próximos pedidos. Cámbialo cuando quieras.${on && G.some(g => poCot(g.g)) ? ' En las cotizaciones sale solo si lo marcas.' : ''}</p></div>`;
 }
 function poRowHtml(x, can) {
   const v = S.po.l[x.k]; const inc = x.item ? poIn(x.item) : 0; const fl = poFl && poFl.k === x.k && Date.now() - poFl.t < 1200;
@@ -5674,7 +5690,7 @@ INP.poFld = el => { poTx[el.dataset.f] = { t: el.value, dirty: true }; poLater()
 // Pie de nota con los términos: el mismo texto para todos, y se puede quitar en alguno
 const PO_FOOT_EX = 'No aceptamos backorders. Envíen solo lo que tengan en existencia y cancelen lo demás; si todavía lo necesitamos, hacemos otro pedido.\nPongan el número de este pedido en la factura.';
 ACT.poFootEx = () => { if (!guard()) return; poTx.foot = { t: PO_FOOT_EX, dirty: true }; schedule(); return poFlush(); };
-CHG.poNf = el => { const g = el.dataset.g; const on = el.checked; return quiet(() => poCommit(on ? { drop: [['nf', g]] } : { put: [[['nf', g], true]] })); };
+CHG.poNf = el => { const g = el.dataset.g; const on = el.checked; return quiet(() => poCommit({ put: [[['nf', g], !on]] })); };
 // Lo que se anotó a mano (no está en el inventario)
 ACT.poEdit = async el => {
   const k = el.dataset.k; const v = poLn(k); if (!v || !guard()) return;
@@ -5690,11 +5706,14 @@ ACT.poSup = async el => {
   if (!f) return;
   const T = [x, ...(f.all ? rest : [])]; const g = poGK(f.sup); const put = T.map(y => [['l', y.k, 'sup'], f.sup]), drop = [];
   // Si un suplidor se queda sin líneas, el número pasa con ellas: es el mismo pedido. Pero uno que ya salió en una hoja para otro suplidor no se usa más.
-  let has = !!poRef(g);
-  for (const o of new Set(T.map(y => poGK(y.sup)))) {
-    const n = S.po?.nos?.[o]; if (o === g || !n || L.some(y => !T.includes(y) && poGK(y.sup) === o)) continue;
+  const from = [...new Set(T.map(y => poGK(y.sup)))].filter(o => o !== g); const isNew = !L.some(y => poGK(y.sup) === g); let has = !!poRef(g);
+  if (from.length && isNew) { if (from.every(poCot)) put.push([['tp', g], 'cot']); else if (poCot(g)) drop.push(['tp', g]); }   // un suplidor nuevo sigue con el título que traían sus líneas
+  for (const o of from) {
+    if (L.some(y => !T.includes(y) && poGK(y.sup) === o)) continue;
+    if (S.po?.tp?.[o]) drop.push(['tp', o]);
+    const n = S.po?.nos?.[o]; if (!n) continue;
     const used = !!S.po.out?.[n]; const pass = !has && (o === '~' || !used);
-    if (pass) { has = true; put.push([['nos', g], n]); if (S.po.nf?.[o]) { put.push([['nf', g], true]); drop.push(['nf', o]); } }
+    if (pass) { has = true; put.push([['nos', g], n]); if (S.po.nf?.[o] !== undefined) { if (isNew) put.push([['nf', g], S.po.nf[o]]); drop.push(['nf', o]); } }
     if (pass || used) drop.push(['nos', o]); if (used && !pass) drop.push(['out', n]);
   }
   await quiet(async () => {
@@ -5708,7 +5727,7 @@ ACT.poSup = async el => {
 function poSheets({ id, g }) {
   if (id) { const o = poGet(id); return o ? [{ ref: o.ref, at: o.at, sup: o.sup || '', note: o.note || '', foot: o.foot || '', L: poRows(o) }] : []; }
   const note = poFld('note').trim(), foot = poFld('foot').trim(), at = nowIso();
-  return poGroups(poLines()).filter(x => g === undefined || x.g === g).map(x => ({ g: x.g, ref: poRef(x.g), at, sup: x.sup, note, foot: S.po?.nf?.[x.g] ? '' : foot, L: x.L }));
+  return poGroups(poLines()).filter(x => g === undefined || x.g === g).map(x => ({ g: x.g, cot: poCot(x.g), ref: poRef(x.g), at, sup: x.sup, note, foot: poFootOn(x.g) ? foot : '', L: x.L }));
 }
 async function poPack(el) {
   const d = el.dataset; if (!d.id) await poEnsure();
@@ -5719,17 +5738,17 @@ async function poPack(el) {
 const poWhen = p => fmtDateY(ymd(new Date(p.at)));
 const poTot = L => `${poN(L.length)} · ${fq(sum(L, x => x.q))} ${sum(L, x => x.q) === 1 ? 'unidad' : 'unidades'}`;
 const poFootT = t => /^\s*t[ée]rminos/i.test(t) ? '' : 'Términos y condiciones';   // si el texto ya empieza así, no se repite
-const poTitle = P => P.length > 1 ? 'Pedidos ' + (P.map(p => p.ref).filter(Boolean).join(' ') || ymd()) : 'Pedido ' + (P[0].ref || ymd());
+const poTitle = P => P.length > 1 ? 'Pedidos ' + (P.map(p => p.ref).filter(Boolean).join(' ') || ymd()) : `${poKind(P[0].cot)} ${P[0].ref || ymd()}`;
 function poMsg(P) {
-  return P.map(p => [`Pedido${p.ref ? ' ' + p.ref : ''} de ${biz().name} — ${poWhen(p)}`, p.sup ? `Suplidor: ${p.sup}` : '', ...p.L.map(x => `- ${poQu(x)} × ${x.name}${x.sku ? ` (${x.sku})` : ''}`), p.note ? `Nota: ${p.note}` : '', p.foot ? [poFootT(p.foot), p.foot].filter(Boolean).join(': ') : ''].filter(Boolean).join('\n')).join('\n\n') + (biz().phone ? `\nTel. ${biz().phone}` : '');
+  return P.map(p => [`${p.cot ? 'Solicitud de cotización' : 'Orden de compra'}${p.ref ? ' ' + p.ref : ''} de ${biz().name} — ${poWhen(p)}`, p.sup ? `Suplidor: ${p.sup}` : '', p.cot ? PO_WHY : '', ...p.L.map(x => `- ${poQu(x)} × ${x.name}${x.sku ? ` (${x.sku})` : ''}`), p.note ? `Nota: ${p.note}` : '', p.foot ? [poFootT(p.foot), p.foot].filter(Boolean).join(': ') : ''].filter(Boolean).join('\n')).join('\n\n') + (biz().phone ? `\nTel. ${biz().phone}` : '');
 }
 function poDoc(P) {
   const b = biz(); const lg = docLogo(); const lgInfo = !!lg && logoOpts().info !== false;
-  const css = '@page{size:letter;margin:14mm}*{box-sizing:border-box}body{margin:0;font:11pt/1.4 Arial,Helvetica,sans-serif;color:#111}.pg+.pg{page-break-before:always;break-before:page}.logo{display:block;height:30mm;width:auto;max-width:105mm;margin:0 0 2mm}.head{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.biz{font-size:17pt;font-weight:700}.box{text-align:right}.tt{font-size:13pt;font-weight:700;letter-spacing:.04em}.no{font-size:19pt;font-weight:700;line-height:1.15;white-space:nowrap}.sm{font-size:9pt;color:#444}.rp{font-size:12.5pt;text-transform:none;border:0;padding:0 0 2px}.rp div{display:flex;justify-content:space-between;align-items:baseline;gap:12px}.rp small{font-size:9pt;font-weight:400;color:#444;white-space:nowrap}table{width:100%;border-collapse:collapse;margin:6px 0 10px}thead{display:table-header-group}tr{break-inside:avoid}th{text-align:left;font-size:9pt;text-transform:uppercase;border-bottom:1px solid #111;padding:5px 6px}td{padding:8px 6px;border-bottom:1px solid #ccc;vertical-align:baseline}.q{width:20mm;text-align:right;padding-right:14px}td.q{font-weight:700;font-size:12.5pt;white-space:nowrap}.s{width:48mm;overflow-wrap:anywhere}td.s{font-family:"Courier New",monospace}.b{width:34mm}.note{margin-top:10px;white-space:pre-line}.foot{margin-top:16px;padding:8px 11px;border:1px solid #111;font-size:10.5pt;white-space:pre-line;page-break-inside:avoid;break-inside:avoid}.foot b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.04em}';
+  const css = '@page{size:letter;margin:14mm}*{box-sizing:border-box}body{margin:0;font:11pt/1.4 Arial,Helvetica,sans-serif;color:#111}.pg+.pg{page-break-before:always;break-before:page}.logo{display:block;height:30mm;width:auto;max-width:105mm;margin:0 0 2mm}.head{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.biz{font-size:17pt;font-weight:700}.box{text-align:right}.tt{font-size:13pt;font-weight:700;letter-spacing:.04em}.no{font-size:19pt;font-weight:700;line-height:1.15;white-space:nowrap}.sm{font-size:9pt;color:#444}.rp{font-size:12.5pt;text-transform:none;border:0;padding:0 0 2px}.rp div{display:flex;justify-content:space-between;align-items:baseline;gap:12px}.rp small{font-size:9pt;font-weight:400;color:#444;white-space:nowrap}table{width:100%;border-collapse:collapse;margin:6px 0 10px}thead{display:table-header-group}tr{break-inside:avoid}th{text-align:left;font-size:9pt;text-transform:uppercase;border-bottom:1px solid #111;padding:5px 6px}td{padding:8px 6px;border-bottom:1px solid #ccc;vertical-align:baseline}.q{width:20mm;text-align:right;padding-right:14px}td.q{font-weight:700;font-size:12.5pt;white-space:nowrap}.s{width:48mm;overflow-wrap:anywhere}td.s{font-family:"Courier New",monospace}.b{width:34mm}.cot .s{width:42mm}.cot .b{width:28mm}.p{width:32mm;text-align:center;border-left:1px solid #ccc}.why{margin:0 0 8px}.note{margin-top:10px;white-space:pre-line}.foot{margin-top:16px;padding:8px 11px;border:1px solid #111;font-size:10.5pt;white-space:pre-line;page-break-inside:avoid;break-inside:avoid}.foot b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.04em}';
   const who = lgInfo ? (b.email ? `<div class="sm">${esc(b.email)}</div>` : '') : `<div class="biz">${esc(b.name || '')}</div><div class="sm">${esc(bizAddr())}</div><div class="sm">${esc([b.phone, b.email].filter(Boolean).join(' · '))}</div>`;
-  const body = P.map(p => `<section class="pg"><div class="head"><div>${lg ? `<img class="logo" src="${esc(lg)}" alt="">` : ''}${who}</div>
-    <div class="box"><div class="tt">PEDIDO</div>${p.ref ? `<div class="no">${esc(p.ref)}</div>` : ''}<div class="sm">${esc(poWhen(p))}</div></div></div>
-    <table><thead>${p.sup || p.L.length > 14 ? `<tr><th colspan="4" class="rp"><div><span>${p.sup ? 'Suplidor: ' + esc(p.sup) : ''}</span><small>${p.ref ? 'Pedido ' + esc(p.ref) : ''}</small></div></th></tr>` : ''}<tr><th class="q">Cant.</th><th class="s">Número de pieza</th><th>Descripción</th><th class="b">Marca</th></tr></thead><tbody>${p.L.map(x => `<tr><td class="q">${esc(poQu(x))}</td><td class="s">${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="b">${esc(x.brand)}</td></tr>`).join('')}</tbody></table>
+  const body = P.map(p => `<section class="pg${p.cot ? ' cot' : ''}"><div class="head"><div>${lg ? `<img class="logo" src="${esc(lg)}" alt="">` : ''}${who}</div>
+    <div class="box"><div class="tt">${p.cot ? 'SOLICITUD DE COTIZACIÓN' : 'ORDEN DE COMPRA'}</div>${p.ref ? `<div class="no">${esc(p.ref)}</div>` : ''}<div class="sm">${esc(poWhen(p))}</div></div></div>
+    ${p.cot ? `<p class="why">${PO_WHY}</p>` : ''}<table><thead>${p.sup || p.L.length > 14 ? `<tr><th colspan="${p.cot ? 5 : 4}" class="rp"><div><span>${p.sup ? 'Suplidor: ' + esc(p.sup) : ''}</span><small>${p.ref ? `${poKind(p.cot)} ${esc(p.ref)}` : ''}</small></div></th></tr>` : ''}<tr><th class="q">Cant.</th><th class="s">Número de pieza</th><th>Descripción</th><th class="b">Marca</th>${p.cot ? '<th class="p">Precio</th>' : ''}</tr></thead><tbody>${p.L.map(x => `<tr><td class="q">${esc(poQu(x))}</td><td class="s">${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="b">${esc(x.brand)}</td>${p.cot ? '<td class="p"></td>' : ''}</tr>`).join('')}</tbody></table>
     <div class="sm">${poTot(p.L)}</div>${p.note ? `<div class="note"><b>Nota:</b> ${esc(p.note)}</div>` : ''}${p.foot ? `<div class="foot">${poFootT(p.foot) ? `<b>${poFootT(p.foot)}</b>` : ''}${esc(p.foot)}</div>` : ''}</section>`).join('');
   return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(poTitle(P))}</title><style>${css}</style></head><body>${body}</body></html>`;
 }
@@ -5738,17 +5757,19 @@ async function poPdf(S0) {
   S0.forEach((p, i) => {
     if (i) { P.d.addPage(); P.y = 40; }
     from.push(P.d.getNumberOfPages());
-    pdfHead(P, 'PEDIDO', p.ref, poWhen(p), lg);
+    pdfHead(P, p.cot ? 'SOLICITUD DE COTIZACIÓN' : 'ORDEN DE COMPRA', p.ref, poWhen(p), lg);
+    if (p.cot) P.text(PO_WHY, { size: 10, gap: 8 });
     if (p.sup) P.text(`Suplidor: ${p.sup}`, { size: 11, bold: true, gap: 4 });
-    P.table([{ label: 'Cant.', w: 52, align: 'right' }, { label: 'Núm. de pieza', w: 130 }, { label: 'Descripción', w: 245 }, { label: 'Marca', w: 105 }], p.L.map(x => ({ cells: [poQu(x), x.sku, x.name, x.brand] })), { size: 10 });
+    const [a, b, c, d] = p.cot ? [48, 116, 208, 80] : [52, 130, 245, 105];
+    P.table([{ label: 'Cant.', w: a, align: 'right' }, { label: 'Núm. de pieza', w: b }, { label: 'Descripción', w: c }, { label: 'Marca', w: d }, ...(p.cot ? [{ label: 'Precio', w: 80 }] : [])], p.L.map(x => ({ cells: [poQu(x), x.sku, x.name, x.brand, ...(p.cot ? [''] : [])] })), { size: 10 });
     P.text(poTot(p.L), { size: 8.5, color: '#444444', gap: 8 });
     if (p.note) P.text(`Nota: ${p.note}`, { gap: 10 });
     if (p.foot) { P.need(60); P.y += 4; P.rule('#111111', 8); if (poFootT(p.foot)) P.label(poFootT(p.foot)); P.text(p.foot, { size: 10 }); }
   });
-  return P.blob((i, n) => { const k = from.filter(x => x <= i).length - 1; const end = (from[k + 1] || n + 1) - 1; return `${S0[k].ref ? `Pedido ${S0[k].ref} · ` : ''}Página ${i - from[k] + 1} de ${end - from[k] + 1}`; });
+  return P.blob((i, n) => { const k = from.filter(x => x <= i).length - 1; const end = (from[k + 1] || n + 1) - 1; return `${S0[k].ref ? `${poKind(S0[k].cot)} ${S0[k].ref} · ` : ''}Página ${i - from[k] + 1} de ${end - from[k] + 1}`; });
 }
 ACT.poPrint = async el => { const P = await poPack(el); if (P) printHtml(poDoc(P)); };
-ACT.poPdf = async el => { const P = await poPack(el); if (P) return pdfOut('Preparando el pedido…', poTitle(P).replace(/ /g, '-') + '.pdf', () => poPdf(P)); };
+ACT.poPdf = async el => { const P = await poPack(el); if (P) return pdfOut('Preparando el pedido…', poTitle(P).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ /g, '-') + '.pdf', () => poPdf(P)); };
 const poWaUrl = d => { const P = poSheets(d); return P.length ? 'https://wa.me/?text=' + encodeURIComponent(poMsg(P)) : '#'; };
 const poWaBtn = (d, cls) => `<a class="btn ${cls}" href="${esc(poWaUrl(d))}" target="_blank" rel="noopener" data-powa="1" ${d.id ? `data-id="${esc(d.id)}"` : ''} ${d.g === undefined ? '' : `data-g="${esc(d.g)}"`}>${d.g === undefined ? IC.chat + ' ' : ''}WhatsApp</a>`;
 const poLinks = () => $$('#view [data-powa]').forEach(a => { a.href = poWaUrl(a.dataset); });   // con lo que se acaba de escribir
@@ -5765,9 +5786,9 @@ ACT.poCopyTxt = async el => { const P = await poPack(el); if (!P) return; try { 
 ACT.poPlace = async () => {
   if (!poLines().length || !guard()) return;
   await poEnsure();
-  const G = poGroups(poLines()); const many = G.length > 1; const r = g => poRef(g.g);
-  const pick = await formDlg(many ? '¿Ya hiciste estos pedidos?' : '¿Ya hiciste este pedido?', `<p>Se guarda con ${many ? 'su número' : r(G[0]) ? `el número <b>${r(G[0])}</b>` : 'número'} y la fecha de hoy, y la lista queda en blanco para el próximo. Hasta que llegue, cada artículo dice que ya está pedido.</p>
-    ${many ? `<div class="po-pick">${G.map((g, i) => `<label class="chk"><input type="checkbox" data-g="${i}" checked> <span><b>${esc(g.sup || 'Sin suplidor')}</b> · ${[r(g), poN(g.L.length)].filter(Boolean).join(' · ')}</span></label>`).join('')}</div><p class="small muted">Se guarda un pedido por suplidor. Quita la marca de los que todavía no has pedido.</p>`
+  const G = poGroups(poLines()); const many = G.length > 1; const r = g => poRef(g.g); const cots = G.filter(g => poCot(g.g)).length;
+  const pick = await formDlg(many ? '¿Ya hiciste estos pedidos?' : '¿Ya hiciste este pedido?', `<p>${!many && cots ? 'Esto todavía es una <b>cotización</b>: al guardarlo pasa a orden de compra. ' : ''}Se guarda con ${many ? 'su número' : r(G[0]) ? `el número <b>${r(G[0])}</b>` : 'número'} y la fecha de hoy, y la lista queda en blanco para el próximo. Hasta que llegue, cada artículo dice que ya está pedido.</p>
+    ${many ? `<div class="po-pick">${G.map((g, i) => `<label class="chk"><input type="checkbox" data-g="${i}" ${poCot(g.g) ? '' : 'checked'}> <span><b>${esc(g.sup || 'Sin suplidor')}</b> · ${[r(g), poCot(g.g) ? 'cotización' : '', poN(g.L.length)].filter(Boolean).join(' · ')}</span></label>`).join('')}</div><p class="small muted">Se guarda un pedido por suplidor. Quita la marca de los que todavía no has pedido.${cots ? ' Las cotizaciones salen sin marcar: márcalas solo si ya las ordenaste.' : ''}</p>`
       : `<label class="field"><span>¿A quién se lo pediste? (opcional)</span><input class="inp" id="po-psup" list="dl-sups" value="${esc(G[0].sup)}" autocomplete="off"></label>${supList()}`}`, 'Ya lo pedí', D => {
     if (!many) return [{ ...G[0], sup: $('#po-psup', D).value.trim() }];
     const sel = G.filter((g, i) => $(`[data-g="${i}"]`, D).checked);
@@ -5785,7 +5806,7 @@ ACT.poPlace = async () => {
     const docs = [], drop = [...keys.map(k => ['l', k]), ...(all ? poWipe() : [])];   // en blanco otra vez: todo limpio menos el pie
     for (const g of P) {
       const no = num(S.po?.nos?.[g.g]) || await nextNo('po', 1000); refs.push('P-' + no);
-      if (!all) drop.push(['nos', g.g], ['nf', g.g], ['out', no]); else if (!S.po?.out?.[no]) drop.push(['nos', g.g]);
+      if (!all) drop.push(['nos', g.g], ['nf', g.g], ['tp', g.g], ['out', no]); else if (!S.po?.out?.[no]) drop.push(['nos', g.g]);
       docs.push([uid(12), { no, ref: 'P-' + no, at, by: S.profile, byName: meName(), sup: g.sup, note, foot: S.po?.nf?.[g.g] ? '' : foot, st: 'pedido', l: Object.fromEntries(g.L.map((x, i) => [x.k, { item: x.item, sku: x.sku, name: x.name, brand: x.brand, unit: x.unit, q: x.q, rec: 0, i }])) }]);
     }
     keys.forEach(k => delete poEd[k]); if (all) delete poTx.note;
@@ -5879,7 +5900,7 @@ ACT.poUndo = async el => {
   const t0 = Date.now(); const l = {}; const g = poGK(o.sup); const n0 = num(S.po?.nos?.[g]); const keep = n0 && S.po.out?.[n0];   // vuelve con su número, menos si esa lista ya salió en una hoja con otro
   R.forEach((x, i) => { const v = poLn(x.k); l[x.k] = v ? { q: r2(poQ(x.k, v) + x.q), ...(o.sup && !String(v.sup ?? x.it?.supplier ?? '').trim() ? { sup: o.sup } : {}) } : { item: x.item, sku: x.sku, name: x.name, brand: x.brand, q: x.q, at: new Date(t0 + i).toISOString(), by: meName() || S.profile, ...(o.sup ? { sup: o.sup } : {}) }; delete poEd[x.k]; });
   const ok = await run('Devolviendo…', async () => {
-    await poSave({ l, ...(o.note && !poFld('note') ? { note: o.note } : {}), ...(keep ? {} : { nos: { [g]: o.no }, out: { [o.no]: true } }), ...(o.foot === '' && poFld('foot') ? { nf: { [g]: true } } : {}), upd: nowIso() });
+    await poSave({ l, ...(o.note && !poFld('note') ? { note: o.note } : {}), ...(keep ? {} : { nos: { [g]: o.no }, out: { [o.no]: true } }), ...(o.foot === '' && poFld('foot') ? { nf: { [g]: true } } : {}), ...(poCot(g) ? { tp: { [g]: 'oc' } } : {}), upd: nowIso() });
     await call(() => S.db.doc('pedidos/' + o.id).delete());
     if (n0 && !keep) await counterRollback('po', n0);
   });
@@ -6019,7 +6040,7 @@ async function boot(hot) {
    Las funciones con el mismo nombre que en los otros archivos los
    reemplazan (en JavaScript gana la última declaración).
    ===================================================================== */
-const APP_VERSION = '2026.12.28-144738';
+const APP_VERSION = '2026.12.28-152428';
 const FB_CONFIG = window.FB_CONFIG || null;
 const PACK = 24;   // el inventario va en 24 documentos (inv/b0…b23), unos 150 artículos en cada uno
 const W = {
@@ -6052,7 +6073,7 @@ const VIEWER_NO = new Set(['addPart', 'assign', 'autoSort', 'cancelOrder', 'ckAI
   'reopenOrder', 'repSalePaid', 'restockRun', 'retGo', 'retOpen', 'rmPart', 'saleDelete', 'saleSubmit', 'saleVoid', 'saveBiz', 'saveCats', 'saveItem', 'saveNewOrder', 'saveOrder',
   'saveSpecialRacks', 'sellItem', 'showFill', 'sigRedo', 'status', 'take', 'toShow', 'toStore', 'toVan', 'toggleItemActive', 'unassign', 'userCreate', 'userDel', 'userNew', 'userReset', 'userSave', 'vanFix', 'webImpGo',
   'posAdd', 'posMove', 'posDel', 'countAlsoHere', 'moreAdd', 'moreRm',
-  'poAdd', 'poAll', 'poStep', 'poAsk', 'poFromSug', 'poPick', 'poFree', 'poRm', 'poClear', 'poEdit', 'poSup', 'poPlace', 'poRecv', 'poClose', 'poUndo', 'poFootEx']);
+  'poAdd', 'poAll', 'poStep', 'poAsk', 'poFromSug', 'poPick', 'poFree', 'poRm', 'poClear', 'poEdit', 'poSup', 'poPlace', 'poRecv', 'poClose', 'poUndo', 'poFootEx', 'poTp']);
 function actOk(a) {
   const r = W.u?.role;
   if (r === 'seller' && !SELLER_ACTS.has(a)) { toast('Tu cuenta de vendedor no puede hacer esto. Pídeselo a la oficina.', 'warn'); return false; }
@@ -6216,7 +6237,7 @@ async function appendMap(path, field, entries, base) {
 }
 /* Pedido a suplidores: cada línea es su propia ruta (dos personas pueden añadir a la vez) y "Ya lo pedí" guarda todo o nada. */
 async function poSave(patch) {
-  const p = { ...patch }; if (p.l && !Object.keys(p.l).length) delete p.l;   // un mapa vacío borraría la lista
+  const p = { ...patch }; for (const [k, v] of Object.entries(p)) if (isMap(v) && !Object.keys(v).length) delete p[k];   // un mapa vacío borraría lo que hay
   if (Object.keys(p).length) await settle(W.fs.doc(PO_DRAFT).set(p, { merge: true }));
 }
 async function poCommit({ docs = [], put = [], drop = [] }) {
@@ -6230,7 +6251,7 @@ async function poTake() {
   const D = W.fs.doc(PO_DRAFT), C = W.fs.doc('meta/counter');
   return withTimeout(W.fs.runTransaction(async tx => {
     const d = await tx.get(D), c = await tx.get(C); const from = c.exists && c.data().po != null ? num(c.data().po) : 1000; const P = poPlan(d.exists ? d.data() : {}, from);
-    if (Object.keys(P.set).length) tx.set(D, { nos: P.set }, { merge: true });
+    if (Object.keys(P.set).length) tx.set(D, { nos: P.set, ...(Object.keys(P.tp).length ? { tp: P.tp } : {}) }, { merge: true });
     if (P.del.length) tx.update(D, ...P.del.flatMap(g => [FP('nos', g), FV().delete()]));
     if (P.last > from) tx.set(C, { po: P.last }, { merge: true });
     return P;
