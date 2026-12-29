@@ -13,7 +13,9 @@ Qué hace
   nota con los términos, que se escribe ahí mismo. "Ya lo pedí"
   la guarda y deja la lista en blanco; "Llegó la mercancía" la entra al inventario.
 - Ventas de mostrador y de equipos (con garantía), clientes por teléfono con su historial y el registro de
-  servicios desde 2018, recordatorios y promociones.
+  servicios desde 2018, recordatorios y promociones. Una pieza que no está en el inventario se vende con
+  "Orden especial": se escribe el número, la descripción y el precio, y no toca las existencias. Desde su
+  factura se pasa al Pedido.
 
 Esta carpeta NO tiene datos del negocio. El inventario, los clientes y las llamadas viven en Firebase,
 protegidos por cuentas. Los datos iniciales van aparte en "MAS datos iniciales.json" (no lo subas a GitHub).
